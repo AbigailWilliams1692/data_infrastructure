@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# WorkBuddy 本地状态（技能目录是 submodule，不忽略）
+.workbuddy/memory/
+.workbuddy/projects/

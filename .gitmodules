@@ -1,0 +1,3 @@
+[submodule ".workbuddy/skills/python-dev-standard"]
+	path = .workbuddy/skills/python-dev-standard
+	url = https://github.com/AbigailWilliams1692/python-dev-standard.git
