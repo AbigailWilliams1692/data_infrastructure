@@ -1,0 +1,173 @@
+{
+  "mechanisms": [
+    "encoder:json",
+    "encoder:table",
+    "policy:auth",
+    "policy:rate_limit",
+    "policy:retry",
+    "reader:columns",
+    "reader:csv",
+    "reader:json",
+    "reader:records",
+    "reader:xml",
+    "transport:callable",
+    "transport:csv",
+    "transport:http",
+    "transport:memory",
+    "transport:sql"
+  ],
+  "witnesses": [
+    {
+      "name": "w_memory_records",
+      "parts": {
+        "transport": "transport:memory",
+        "reader": "reader:records"
+      }
+    },
+    {
+      "name": "w_callable_records",
+      "parts": {
+        "transport": "transport:callable",
+        "reader": "reader:records"
+      }
+    },
+    {
+      "name": "w_memory_columns",
+      "parts": {
+        "transport": "transport:memory",
+        "reader": "reader:columns"
+      }
+    },
+    {
+      "name": "w_callable_columns",
+      "parts": {
+        "transport": "transport:callable",
+        "reader": "reader:columns"
+      }
+    },
+    {
+      "name": "w_http_json",
+      "parts": {
+        "transport": "transport:http",
+        "reader": "reader:json"
+      }
+    },
+    {
+      "name": "w_http_xml",
+      "parts": {
+        "transport": "transport:http",
+        "reader": "reader:xml"
+      }
+    },
+    {
+      "name": "w_memory_json",
+      "parts": {
+        "transport": "transport:memory",
+        "reader": "reader:json"
+      }
+    },
+    {
+      "name": "w_callable_xml",
+      "parts": {
+        "transport": "transport:callable",
+        "reader": "reader:xml"
+      }
+    },
+    {
+      "name": "w_sql_offset",
+      "parts": {
+        "transport": "transport:sql",
+        "reader": "reader:records",
+        "encoder": "encoder:table"
+      }
+    },
+    {
+      "name": "w_sql_single",
+      "parts": {
+        "transport": "transport:sql",
+        "reader": "reader:records",
+        "encoder": "encoder:table"
+      }
+    },
+    {
+      "name": "w_callable_records_retry",
+      "parts": {
+        "transport": "transport:callable",
+        "reader": "reader:records",
+        "policy": "policy:retry"
+      }
+    },
+    {
+      "name": "w_sql_retry",
+      "parts": {
+        "transport": "transport:sql",
+        "reader": "reader:records",
+        "policy": "policy:retry"
+      }
+    },
+    {
+      "name": "w_sql_ratelimit",
+      "parts": {
+        "transport": "transport:sql",
+        "reader": "reader:records",
+        "policy": "policy:rate_limit"
+      }
+    },
+    {
+      "name": "w_memory_records_limit",
+      "parts": {
+        "transport": "transport:memory",
+        "reader": "reader:records",
+        "policy": "policy:rate_limit"
+      }
+    },
+    {
+      "name": "w_http_xml_auth",
+      "parts": {
+        "transport": "transport:http",
+        "reader": "reader:xml",
+        "policy": "policy:auth"
+      }
+    },
+    {
+      "name": "w_memory_json_auth",
+      "parts": {
+        "transport": "transport:memory",
+        "reader": "reader:json",
+        "policy": "policy:auth"
+      }
+    },
+    {
+      "name": "w_memory_write",
+      "parts": {
+        "transport": "transport:memory",
+        "reader": "reader:records",
+        "policy": "policy:retry",
+        "encoder": "encoder:json"
+      }
+    },
+    {
+      "name": "w_callable_write",
+      "parts": {
+        "transport": "transport:callable",
+        "reader": "reader:records",
+        "encoder": "encoder:json"
+      }
+    },
+    {
+      "name": "w_csv_bars",
+      "parts": {
+        "transport": "transport:csv",
+        "reader": "reader:csv"
+      }
+    },
+    {
+      "name": "w_csv_snapshot",
+      "parts": {
+        "transport": "transport:csv",
+        "reader": "reader:csv",
+        "encoder": "encoder:table"
+      }
+    }
+  ]
+}

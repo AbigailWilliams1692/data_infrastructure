@@ -66,3 +66,20 @@
 
 先读再写（沿用既有范式，不引入第二套）· 模板优先（不手抄旧模块）· 不猜（缺信息就问）·
 不静默降级（跑不过的检查如实报告）· 不留死代码。
+
+## 7. 本仓库形态
+
+**库型**（被判据 1 排除：没有请求从外面进来；命中判据 2：会被别的代码 `import`）。
+因此：`src/datainfra/` 布局、`py.typed` 必须存在、公共面只从 `__init__.py.__all__` 出去、
+不跑 `check_architecture.py`（库没有四层，跑了只会制造假规则）。
+
+库型红线与交付清单见技能内 `assets/package-skeleton/AGENTS.md`，此处不复述。
+
+本仓库比骨架多两道自制门禁，已进 CI 与 pre-commit：
+
+```bash
+python scripts/check_imports.py      # core 零第三方 + 单向依赖 + diff 三档归类
+python scripts/check_composition.py   # 机制见证组合登记（ADR-0007）
+```
+
+架构与阶段状态从 `docs/README.md` 读起，代码落层依据见 `docs/architecture.md`。

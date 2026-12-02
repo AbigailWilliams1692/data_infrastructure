@@ -1,0 +1,148 @@
+# datainfra · 交接文档入口
+
+> 状态：可用（P4 出口与写回，双向文件管道）｜最后核对：2026-12-02｜对应提交：未提交
+
+## 这个库是什么
+
+把「从任意数据源取数」抽象成一条固定管道：新增数据源只新增文件，不改内核。
+目标使用方是 Python 代码——个人项目（量价、新闻、天气、比分）与公司项目（金融日频）。
+
+**它明确不是**：不是服务（没有 HTTP 接口）；不是数仓（不落库、不建表）；不是调度器；
+不依赖任何第三方运行时库（驱动按 extras 引入）。
+
+## 当前状态
+
+**P4 已完成：写回管道、SDK 适配、pandas/JSONL/MCP 出口、注册表与 CLI；六个可运行示例在 `examples/`。**
+
+```mermaid
+flowchart LR
+    P0["P0 骨架<br/>✅ 已完成"]:::done
+    P1["P1 契约与内核<br/>✅ 已完成"]:::done
+    P2["P2 三个样本源<br/>✅ 已完成"]:::done
+    P2B["P2b 写回与 SDK<br/>✅ 已完成"]:::done
+    P3["P3 策略与观测<br/>✅ 已完成"]:::done
+    P4["P4 出口与领域<br/>✅ 已完成"]:::done
+    P5["P5 发布 PyPI"]:::todo
+    P0 --> P1 --> P2 --> P2B --> P3 --> P4 --> P5
+    classDef done fill:#EAF3DE,stroke:#3B6D11,color:#173404
+    classDef todo fill:#F1EFE8,stroke:#888780,color:#2C2C2A
+```
+
+| 能力 | 状态 | 入口 |
+| --- | --- | --- |
+| 取数门面：目录、单批、逐页 | ✅ 可用 | `Source.catalog` / `fetch` / `stream` |
+| 结果信封与出处 | ✅ 可用 | `RecordBatch`、`Provenance` |
+| 契约类型 | ✅ 可用 | `Field`、`Schema`、`Record`、`DecodedPage` |
+| 数据集声明与参数校验 | ✅ 可用 | `DatasetSpec`、`ParamSpec`、`Kind`、`SourceSpec` |
+| 端口（传输与解码协议） | ✅ 可用 | `Transport`、`Reader` |
+| 目录解析与候选提示 | ✅ 可用 | `Catalog` |
+| 执行计划 | ✅ 可用 | `Plan`、`Step` |
+| 传输：内存 / 函数 | ✅ 可用 | `datainfra.transport` |
+| 解码：行式 / 列式 | ✅ 可用 | `datainfra.reader` |
+| 错误树（9 阶段 / 10 类） | ✅ 可用 | `datainfra.DataInfraError` |
+| 零依赖与单向依赖门禁 | ✅ 可用 | `scripts/check_imports.py` |
+| 机制见证组合门禁 | ✅ 可用 | `scripts/check_composition.py` |
+| HTTP / SQL 传输 | ✅ 可用 | `datainfra.transport` |
+| JSON / XML / 行式 / 列式解码 | ✅ 可用 | `datainfra.reader` |
+| 三个样本源（SQLite / REST / RSS） | ✅ 可用 | `datainfra.sources` |
+| 文件传输（CSV / 文本） | ✅ 可用 | `datainfra.transport` |
+| CSV 写回（追加 / 整体替换） | ✅ 可用 | `CsvTransport`、`file.bars` |
+| 写回 `write()` 与回执信封 | ✅ 可用 | `Source.write`、`WriteReceipt` |
+| 第三方 SDK 适配与能力声明 | ✅ 可用 | `SdkTransport`、`TransportCapabilities` |
+| 策略：重试 / 限流 / 鉴权 | ✅ 可用 | `datainfra.policy` |
+| 出口：pandas / JSONL / MCP 描述 | ✅ 可用 | `datainfra.export` |
+| 注册表与命令行 | ✅ 可用 | `SourceRegistry`、`python -m datainfra` |
+| 可运行示例 | ✅ 六个 | `examples/` |
+| PyPI 发布 | ⛔ 未实现 | P5 |
+
+## 开发命令
+
+虚拟环境已建在 `.venv`（Python 3.14.4），依赖已装。重建时：
+
+```bash
+"C:/Python314/python.exe" -m venv .venv
+.venv/Scripts/python -m pip install -e ".[dev]"
+```
+
+六道门，任何一条非 0 不得交付：
+
+```bash
+.venv/Scripts/python scripts/check_imports.py          # 零依赖 + 单向依赖 + diff 三档
+.venv/Scripts/python scripts/check_composition.py       # 机制见证登记
+.venv/Scripts/python .workbuddy/skills/python-dev-standard/scripts/check_style.py src tests scripts
+.venv/Scripts/ruff format --check . && .venv/Scripts/ruff check .
+.venv/Scripts/mypy
+.venv/Scripts/python -m pytest -q                       # 当前 229 例
+```
+
+构建与装机（库独有，装不上等于没发布）：
+
+```bash
+.venv/Scripts/python -m build
+.venv/Scripts/python -m twine check dist/*
+```
+
+## 目录导航
+
+| 路径 | 内容 |
+| --- | --- |
+| `src/datainfra/contract/` | L0：纯数据类型、端口与错误树，零第三方依赖 |
+| `src/datainfra/kernel/` | L1：目录、计划、门面；拥有请求循环与观测 |
+| `src/datainfra/transport/` | L2：传输实现（HTTP / SQL / 内存 / 函数） |
+| `src/datainfra/reader/` | L2：解码实现（行式 / 列式 / JSON / XML） |
+| `src/datainfra/sources/` | L3：三个样本源；写新源时照它抄 |
+| `src/datainfra/policy/` | 跨切面：`engine/` 调度（稳定）· `schemes/` 协议（按机制增长） |
+| `src/datainfra/encoder/` | L2：编码实现（JSON 行 / 表行）；与 reader 互为镜像 |
+| `src/datainfra/export/` | 终端层：pandas、JSONL、MCP 描述 |
+| `src/datainfra/catalogs/` | L4：名字 → 工厂的注册表 |
+| `examples/` | 六个可运行示例，兼作使用文档 |
+| `scripts/` | 门禁脚本，属正式资产，同样适用全部代码规范 |
+| `tests/contract/` | 逐源契约：六条不变量 + 见证组合；`support.py` 是假源 |
+| `tests/unit/` | 单测：值对象规则与内核原语 |
+| `docs/notes/` | 方案与计划（非现状） |
+| `docs/adr/` | 全部已生效决策，每篇含被否决方案（索引见 `architecture.md` 第 9 节） |
+
+## 文档索引
+
+| 文件 | 内容 | 什么时候读 |
+| --- | --- | --- |
+| 本文件 | 状态、能力、命令、索引 | 每次开工第一步 |
+| [`architecture.md`](architecture.md) | 分层实现边界、调用结构、逐模块清单 | 决定代码放哪个模块 |
+| [`notes/design-v1.md`](notes/design-v1.md) | 六根轴、六条不变量、P0–P5 计划 | 改设计之前 |
+| [`notes/adding-a-source.md`](notes/adding-a-source.md) | 新源放哪、拆几个文件、如何离线验证 | 接新供应商之前 |
+| [`notes/legacy-review.md`](notes/legacy-review.md) | 前身库 15 条失效与证据 | 想「照着旧库抄一下」之前 |
+| [`notes/source-coverage.md`](notes/source-coverage.md) | 约 40 个源类别折算为约 10 个机制实现 | 想新增一个源之前 |
+| [`adr/`](adr/) | 0001–0013，每篇含被否决方案 | 想推翻某个选择时 |
+| [`tech-debt.md`](tech-debt.md) | 37 项欠账 + 13 项刻意取舍 | 想「顺手改一下」之前 |
+| [`dev-log.md`](dev-log.md) | 变更记录（六字段） | 动同一区域之前 |
+| [`../CHANGELOG.md`](../CHANGELOG.md) | 面向使用者的变更 | 任何影响公共 API 的改动 |
+
+## 最近变更
+
+| 日期 | 变更 |
+| --- | --- |
+| 2026-12-02 | CSV 双向管道、`PageLimitError`、JSON 字段映射、供应商新源模板，251 例 |
+| 2026-12-02 | P4：出口（pandas/JSONL/MCP）、注册表、CLI、文件传输、六个示例，229 例 |
+| 2026-12-02 | P2b：写回管道与回执、SDK 适配、编码器层，18 见证 |
+| 2026-12-02 | P3：重试 / 限流 / 凭据引擎 / 五种鉴权方案 / 401 续期，11 机制 16 见证 163 例 |
+| 2026-12-02 | docs：修正 `architecture.md` 模块清单的 P2 滞后（补 5 个已实现模块、`sources/` 转 ✅） |
+| 2026-12-02 | P2：HTTP/SQL 传输、JSON/XML 解码、三个样本源、10 个见证组合、115 例测试 |
+| 2026-12-01 | P1：取数管道、契约类型、端口、两道传输与两种解码器、97 例测试 |
+| 2026-12-01 | P0：包结构、错误树、两道门禁、36 例测试、CI 三版本矩阵 |
+| 2026-11-30 | 架构评审定稿：六轴分解、拼装测试、policy 内外分层、内核变更三分法 |
+
+## 已知限制
+
+- **令牌请求不走传输层**：`UrllibTokenClient` 直接用 urllib，只有注入同一个限流器时才计入配额（tech-debt #24）。
+- **鉴权方案还不全**：JWT（RS256）与 AWS SigV4 未实现；HMAC 是通用形态，不是某家规范（tech-debt #25）。
+- **只有一种配额算法**：令牌桶覆盖 req/min 与日配额，滑动窗口、并发信号量、credits 计费未做（tech-debt #26）。
+- **写回只支持部分组合**：SQL 传输只支持追加（方言化的 upsert 未做，#29）；HTTP 与内存传输支持全部四种模式。
+- **没有增量水位**：`kind` 已声明，但「接着上次往后拉」的逻辑尚未实现，跨区间取数只能靠参数。
+- **CSV 写入只有两种模式**：追加与整体替换；`upsert` / `insert_only` 在文件上没有可表达的含义，会报 `CapabilityError`。
+- **纯文本传输仍只读**：`FileTransport` 不定义写入语义，写文件要么走 `CsvTransport`，要么走导出层（JSONL）。
+- **Parquet / Excel 未做**：两者都需要第三方驱动，按 extras 增加（#30）。
+- **回执不解析服务端响应**：`WriteReceipt.payload` 原样保留，HTTP 下是文本，需要调用方自己 `json.loads`。
+- **pandas 未纳入类型检查**：`datainfra[pandas]` 装的是无 stub 版本，用 `# type: ignore[import-untyped]` 豁免。
+- **相对 Link 地址不支持**：`transport/http.py` 只认绝对 URL 的 `Link` 头（tech-debt #21）。
+- 无覆盖率阈值，`pytest-cov` 已装但未设 `--cov-fail-under`。
+- `pre-commit` 未安装 hooks；本地提交前需先跑一遍上面的六道门。

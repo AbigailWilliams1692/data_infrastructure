@@ -1,0 +1,22 @@
+# 提交前同规则快检：与 CI 的 Gate 2 / Gate 0 保持同一套判定
+# 风格门（check_style.py）不在 pre-commit 里跑，它在规范 submodule 内，随技能升级
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: local
+    hooks:
+      - id: check-imports
+        name: check_imports（零依赖与单向依赖）
+        entry: python scripts/check_imports.py
+        language: system
+        pass_filenames: false
+      - id: check-composition
+        name: check_composition（机制见证登记）
+        entry: python scripts/check_composition.py
+        language: system
+        pass_filenames: false
