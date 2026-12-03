@@ -13,10 +13,17 @@ license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "AbigailWilliams1692", email = "alfred.xy1020@gmail.com" }]
 keywords = ["data", "etl", "data-source", "pagination", "oauth2", "adapter"]
+# 0.x 阶段按 Beta 申报：Pre-Alpha 会让下游在 PyPI 上直接跳过
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Libraries :: Python Modules",
     "Typing :: Typed",
 ]
 # 库的默认依赖必须为空：core 只用标准库，驱动与解码器走 extras（ADR-0001）
@@ -34,6 +41,10 @@ dev = [
     "twine>=5.0",
     "pre-commit>=3.7",
 ]
+
+[project.scripts]
+# 与 python -m datainfra 同一个入口；装完即可用短命令
+datainfra = "datainfra.__main__:main"
 
 [project.urls]
 Homepage = "https://github.com/AbigailWilliams1692/data_infrastructure"
@@ -91,8 +102,26 @@ warn_unused_ignores = true
 # 靠 pythonpath 而不是 pip install -e，CI 少一步安装也能暴露 import 错误
 pythonpath = ["src", "scripts"]
 testpaths = ["tests"]
+# 不在 addopts 里挂 --cov：`pytest tests/unit/test_x.py` 这类定向调试会因全局覆盖率
+# 必然失败。门禁命令是 `pytest -q --cov`，阈值由 [tool.coverage.report] 单点提供。
 addopts = "-ra"
 markers = [
     "contract: 源实现必须通过的契约套件",
     "slow: 耗时用例",
+]
+
+[tool.coverage.run]
+# 分支覆盖率：只数行数会漏掉「条件永远走同一侧」这类缺陷
+branch = true
+source = ["datainfra"]
+
+[tool.coverage.report]
+# 阈值留 3 个点余量：新增代码尚未写测试时，门禁应当提醒而不是阻断发布
+fail_under = 85
+skip_covered = true
+show_missing = true
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
 ]

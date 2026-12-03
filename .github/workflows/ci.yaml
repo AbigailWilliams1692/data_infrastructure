@@ -86,8 +86,9 @@ jobs:
       - name: Gate 3 - types
         run: mypy
 
-      - name: Gate 4 - tests
-        run: pytest -q
+      - name: Gate 4 - tests and coverage
+        # 阈值来自 pyproject 的 [tool.coverage.report]，这里只负责打开覆盖率
+        run: pytest -q --cov
 
   package:
     name: package / build and metadata

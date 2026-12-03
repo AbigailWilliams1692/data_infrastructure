@@ -1,0 +1,142 @@
+name: Publish
+
+# 发布只在打标签时发生（v0.7.0 → 0.7.0）；手动触发用于 TestPyPI 演练。
+# 认证走 PyPI 的 Trusted Publishing（OIDC），仓库里没有任何长期令牌——
+# 这是"没有可泄漏的密钥"这条原则在发布链路上的落地。
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "发布到哪个索引（演练用 testpypi）"
+        type: choice
+        options: [testpypi, pypi]
+        default: testpypi
+
+# 默认只读；只有 publish 作业临时拿到 id-token
+permissions:
+  contents: read
+
+# 发布不能并发：两个作业同时上传同一个版本，第二个必然失败且留下半截状态
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    name: guard / 版本与变更日志
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Tag, version and changelog must agree
+        # 三处不一致是发布事故的常见来源：装出来的版本和标签对不上，用户装了也说不清
+        run: |
+          set -eu
+          version="$(python -c \
+            'import sys; sys.path.insert(0, "src"); from datainfra._version import __version__; print(__version__)')"
+          echo "模块版本: $version"
+
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag="${GITHUB_REF_NAME#v}"
+            echo "标签版本: $tag"
+            if [ "$tag" != "$version" ]; then
+              echo "::error::标签 v$tag 与 _version.py 的 $version 不一致"
+              exit 1
+            fi
+          fi
+
+          if ! grep -q "^## \[$version\]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md 缺少 $version 的小节"
+            exit 1
+          fi
+          if grep -q "^## \[$version\] - 未发布" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md 的 $version 仍标着「未发布」，改成发布日期再发"
+            exit 1
+          fi
+
+  build:
+    name: build / sdist + wheel
+    needs: guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Build and validate
+        # 从干净环境重新构建，不复用 CI 的产物：发布物必须能由标签处的源码复现
+        run: |
+          python -m pip install --upgrade pip
+          pip install build twine
+          python -m build
+          python -m twine check dist/*
+
+      - name: Assert py.typed ships
+        run: |
+          python - <<'PY'
+          import pathlib
+          import sys
+          import zipfile
+
+          wheel = next(pathlib.Path("dist").glob("*.whl"))
+          with zipfile.ZipFile(wheel) as archive:
+              if "datainfra/py.typed" not in archive.namelist():
+                  print("::error::py.typed missing from wheel")
+                  sys.exit(1)
+          print("wheel ok:", wheel.name)
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish-testpypi:
+    name: publish / TestPyPI
+    needs: [guard, build]
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'testpypi'
+    runs-on: ubuntu-latest
+    environment: testpypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          # 演练允许覆盖同版本，避免每次改一行都要换版本号
+          skip-existing: true
+
+  publish-pypi:
+    name: publish / PyPI
+    needs: [guard, build]
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.target == 'pypi')
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          # 正式索引不允许覆盖：同版本重发说明版本号该往上走了
+          attestations: true
