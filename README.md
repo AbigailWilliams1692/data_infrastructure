@@ -75,6 +75,7 @@ datainfra --module my_project.registry fetch \
 - `docs/notes/design-v1.md` — 设计稿：六根轴、不变量、阶段计划
 - `docs/adr/` — 十三篇决策记录，每篇含被否决方案
 - `docs/tech-debt.md` — 欠账与**刻意取舍**（后者用来挡「顺手优化」）
+- `docs/notes/for-agents.md` — **给 AI Agent 的用法指南**：全量签名、接源决策表、骨架、14 条陷阱、领域建议
 
 ## 开发
 

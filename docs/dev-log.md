@@ -4,6 +4,23 @@
 
 > 一条记录 = 一次合并的变更。倒序排列，最新在最上。六项必填：变更、为什么、影响面、验证、文档、遗留。
 
+## 2026-12-03 · docs: 面向 Agent 的使用指南 + offset 游标守卫
+
+- **变更**：新增 `docs/notes/for-agents.md`（全量签名、决策表、六段骨架、14 条陷阱、五层平台
+  架构、期货/体育领域建议、验证清单）；`AGENTS.md` 增一条分岔指向它（不改其「只做路由」的章程）；
+  根 `README.md` 与 `docs/README.md` 索引补行；`HttpTransport` 增 `Cursor(offset=...)` 守卫
+  （此前静默忽略，导致反复取第一页）+ 1 例测试；`tech-debt` 增 #42（offset 尚未成为一等能力）。
+- **为什么**：下一个项目（体育赛事 + 能源期货）主要由 Agent 实现，而 Agent 最容易犯的错是
+  「凭记忆猜签名」和「用常识补数据」。指南把签名、枚举、错误处置写成表，并在 §6 明确禁止补值。
+  写指南前先把 offset 分页跑通（3 页 × 2 行 → 3 次请求、`physical_requests=3`），否则那一节
+  就是在教人踩坑——跑通的过程暴露出 HTTP 传输对 offset 的静默忽略。
+- **影响面**：`HttpTransport` 对 offset 游标从「忽略」变「拒绝」，属行为收紧（与 token 一致）；
+  例如接 EIA 这类 offset 分页 API 必须写 `plan()` 或包传输。文档从 2 份入口变 3 份
+  （AGENTS 路由 / for-agents 用法 / docs 交接）。
+- **验证**：`pytest -q --cov` 282 passed / 88.9%；`check_imports` 60 模块 0 违规；
+  `check_composition` 15 机制 20 见证 0 违规；ruff / mypy strict 全过；offset 配方本地实跑通过。
+- **遗留**：offset 仍非一等能力（#42）；指南里的 EIA 端点细节需在接入时按当时文档核对。
+
 ## 2026-12-03 · release: 0.7.0 已上线 PyPI
 
 - **结果**：`datainfra 0.7.0` 在 PyPI 上生效（wheel 139 KB / sdist 105 KB，15:31 上传），

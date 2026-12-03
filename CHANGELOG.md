@@ -5,6 +5,22 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [未发布]
+
+### Added
+
+- `docs/notes/for-agents.md`：面向 AI Agent 的使用指南——全量 API 签名、接源决策表、
+  六段可复制骨架、14 条陷阱、平台分层与领域建议（期货/体育）、提交前验证清单。
+- `AGENTS.md` 增一条分岔：「用这个库搭新项目」读上表那份，本文与技能不覆盖该场景。
+
+### Fixed
+
+- `HttpTransport` 静默忽略 `Cursor(offset=...)`：offset 分页的 API 会因此反复取第一页，
+  而调用方只看到「数据重复」。现在与 `token` 游标一样直接报 `SpecError`，消息里给出两条
+  可行路径（每页一个 `Step(params={"offset": ...})`，或包一层传输翻译）。
+- 发布预检改为从 wheel 的 `METADATA` 读发行名再查 PyPI，并把名字打进日志：publisher 挂在
+  `data-infrastructure` 而发行包叫 `datainfra` 的那类失败，现在一眼可判。
+
 ## [0.7.0] - 2026-12-03（首个公开版本）
 
 ### Added

@@ -50,6 +50,7 @@
 | 39 | `contract/records.py` | 转换器登记表是全局可变状态：后登记的会覆盖先登记的，没有卸载与命名冲突检测 | 两个库都想登记 `dataframe` | 登记时检测重复并报错，或改成 (name, source) 二元键 |
 | 40 | `kernel/source.py` | 783 行、22 个方法，同时承载读调度、写管道与观测聚合。风险不在行数而在改动半径：`_execute` 禁止覆写，写路径只能与读路径共用私有状态 | 下一次写路径变更（如 `#29` upsert 方言化），或再加第三条管道（同步 / CDC） | 抽 `kernel/write.py::WritePipeline`，`Source.write` 退化为 5 行委托；代价是跨文件传 6 个私有依赖，收益不足前不拆 |
 | 41 | `sources/*.py` | 四个源的构造器各自重复装配规则（`owns_transport` / `policies` / `encoder` 组合，10–16 行），「谁拥有传输」没有单点表达 | 写第五个源时仍要抄一遍，或装配规则变复杂 | 加 `kernel/assembly.py::assemble()` 或 `Wiring` dataclass；按 ADR-0010，第五个源出现时再判断差异是否真的可抽象 |
+| 42 | `transport/http.py` | 只消费 `next_url` 一种游标；`token` 与 `offset` 直接报错，须由调用方包传输或拆成静态步。offset 分页是金融数据 API 的主流（EIA、FRED），目前每个源都要自己写 `plan()` | 接第 3 家 offset 分页的供应商 | 让 `DatasetSpec` 声明 `paging={"offset_param": "offset", "size_param": "length"}`，`HttpTransport` 按声明消费 `Cursor.offset`；届时 offset 成为一等能力 |
 
 ## 2. 不属于欠账的取舍
 

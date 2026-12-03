@@ -116,13 +116,14 @@ CI 没装」的假绿，也让 CI 与用户 `pip install datainfra[extra]` 走�
 | [`architecture.md`](architecture.md) | 分层实现边界、调用结构、逐模块清单 | 决定代码放哪个模块 |
 | [`notes/design-v1.md`](notes/design-v1.md) | 六根轴、六条不变量、P0–P5 计划 | 改设计之前 |
 | [`notes/adding-a-source.md`](notes/adding-a-source.md) | 新源放哪、拆几个文件、如何离线验证 | 接新供应商之前 |
+| [`notes/for-agents.md`](notes/for-agents.md) | 面向 Agent 的用法：全量签名、决策表、骨架、陷阱、领域建议 | 用本库搭新项目时 |
 | [`notes/review-0.7.md`](notes/review-0.7.md) | 发布前复审：已修 3 项、待决 4 项、安全复核 | 发布前 / 想知道为什么这么改 |
 | [`notes/security.md`](notes/security.md) | 安全基线：控制清单 + 已接受风险 + 不做的事 | 改传输、鉴权、文件路径之前 |
 | [`notes/release.md`](notes/release.md) | 发布流程：Trusted Publishing 配置、标签、演练、回滚 | 每次发版之前 |
 | [`notes/legacy-review.md`](notes/legacy-review.md) | 前身库 15 条失效与证据 | 想「照着旧库抄一下」之前 |
 | [`notes/source-coverage.md`](notes/source-coverage.md) | 约 40 个源类别折算为约 10 个机制实现 | 想新增一个源之前 |
 | [`adr/`](adr/) | 0001–0013，每篇含被否决方案 | 想推翻某个选择时 |
-| [`tech-debt.md`](tech-debt.md) | 41 项欠账 + 13 项刻意取舍 | 想「顺手改一下」之前 |
+| [`tech-debt.md`](tech-debt.md) | 42 项欠账 + 13 项刻意取舍 | 想「顺手改一下」之前 |
 | [`dev-log.md`](dev-log.md) | 变更记录（六字段） | 动同一区域之前 |
 | [`../CHANGELOG.md`](../CHANGELOG.md) | 面向使用者的变更 | 任何影响公共 API 的改动 |
 

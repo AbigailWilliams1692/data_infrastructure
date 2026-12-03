@@ -249,3 +249,14 @@ def test_server_errors_are_retryable_and_client_errors_are_not() -> None:
 
     assert server.value.retryable is True
     assert client.value.retryable is False
+
+
+def test_http_refuses_an_offset_cursor() -> None:
+    """
+    Verify an offset cursor fails instead of re-fetching the first page.
+    """
+    # offset 的参数名可能是 skip / page，猜错就等于永远取第一页
+    transport = HttpTransport("https://api.example.com")
+
+    with pytest.raises(SpecError, match="offset cursor"):
+        transport.prepare(_request(cursor=Cursor(offset=100)))

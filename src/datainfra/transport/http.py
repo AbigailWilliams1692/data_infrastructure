@@ -331,6 +331,15 @@ class HttpTransport:
                 "into a query parameter, then clear the cursor"
             )
             raise SpecError(message)
+        if cursor is not None and cursor.offset is not None:
+            # 与 token 同理：offset 的参数名也可能是 skip / page / start。
+            # 静默忽略它会让翻页反复取第一页，而调用方只看到「数据重复」。
+            message = (
+                f"{request.dataset!r} carries an offset cursor, which this "
+                "transport does not consume; emit one Step per page carrying the "
+                "offset in Step.params, or wrap the transport to translate it"
+            )
+            raise SpecError(message)
         if cursor is not None and cursor.next_url is not None:
             self._check_next_url(cursor.next_url, request)
             return self._finish(
