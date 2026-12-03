@@ -31,22 +31,35 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           # 变更归类需要与基线比较，浅克隆拿不到 base
           fetch-depth: 0
+          # 风格检查器住在 submodule 里；不拉子模块，Gate 1 就没有可执行文件
+          submodules: recursive
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
 
-      - name: Install
+      - name: Install project and every declared extra
+        # 装什么由 pyproject 决定，不在这条命令里手写：新增 extra 时无需改 CI，
+        # 也就不会重演「本地装了、CI 没装」那一类假绿。
         run: |
           python -m pip install --upgrade pip
-          # 带上 extras：pandas 相关的用例只有在装了它时才会真正执行而不是跳过
-          pip install -e ".[dev,pandas]"
+          extras="$(python - <<'PY'
+          import pathlib
+          import tomllib
+
+          data = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))
+          groups = [name for name in data["project"]["optional-dependencies"] if name != "dev"]
+          print(",".join(["dev", *groups]))
+          PY
+          )"
+          echo "installing extras: [$extras]"
+          pip install -e ".[$extras]"
 
       - name: Gate 0a - import policy
         run: python scripts/check_imports.py
@@ -63,21 +76,18 @@ jobs:
             ${{ contains(github.event.pull_request.body, 'ADR-') && '--allow-axis' || '' }}
 
       - name: Gate 1 - project style
-        # 规范器由技能提供，不在本仓库内；独立 clone 时跳过而不是中断
+        # 规范器来自 submodule。checkout 已带 submodules: recursive，
+        # 因此这里找不到就是仓库结构坏了——直接失败，静默跳过等于没有这道门。
         run: |
-          STYLE_SCRIPT=""
-          for candidate in scripts/check_style.py \
-              .workbuddy/skills/python-dev-standard/scripts/check_style.py; do
-            if [ -f "$candidate" ]; then
-              STYLE_SCRIPT="$candidate"
-              break
-            fi
-          done
-          if [ -n "$STYLE_SCRIPT" ]; then
-            python "$STYLE_SCRIPT" src tests scripts
-          else
-            echo "::warning::check_style.py 未找到，风格门已跳过（规范内容仍适用）"
+          STYLE_SCRIPT="scripts/check_style.py"
+          if [ ! -f "$STYLE_SCRIPT" ]; then
+            STYLE_SCRIPT=".workbuddy/skills/python-dev-standard/scripts/check_style.py"
           fi
+          if [ ! -f "$STYLE_SCRIPT" ]; then
+            echo "::error::check_style.py 未找到；确认 checkout 带上了 submodules: recursive"
+            exit 1
+          fi
+          python "$STYLE_SCRIPT" src tests scripts examples
 
       - name: Gate 2 - format and lint
         run: |
@@ -97,10 +107,10 @@ jobs:
     needs: quality
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.14"
           cache: pip

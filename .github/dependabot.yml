@@ -1,0 +1,21 @@
+version: 2
+
+# 两个生态都会随时间腐化：action 的运行时会被弃用，依赖会发安全更新。
+# 交给机器人提 PR，比等到某天 CI 变红再手工翻版本号便宜得多。
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    # 同类更新合并成一个 PR，避免每周被五条通知打断
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      dev-tools:
+        dependency-type: development

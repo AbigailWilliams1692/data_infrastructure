@@ -70,12 +70,16 @@ flowchart LR
 ```bash
 .venv/Scripts/python scripts/check_imports.py          # 零依赖 + 单向依赖 + diff 三档
 .venv/Scripts/python scripts/check_composition.py       # 机制见证登记
-.venv/Scripts/python .workbuddy/skills/python-dev-standard/scripts/check_style.py src tests scripts
+.venv/Scripts/python .workbuddy/skills/python-dev-standard/scripts/check_style.py src tests scripts examples
 .venv/Scripts/ruff format --check . && .venv/Scripts/ruff check .
 .venv/Scripts/mypy
 .venv/Scripts/python -m pytest -q --cov                  # 281 例；覆盖率阈值 85% 由配置提供
                                                           # 定向调试可去掉 --cov，只跑单个文件
 ```
+
+CI 装什么：测试作业不写死扩展名，而是枚举 `pyproject.toml` 里除了 `dev` 之外的所有 extra
+再一次性装上。**新增可选依赖只需在 `pyproject` 里声明**，CI 不用改——这既避免了「本地装了、
+CI 没装」的假绿，也让 CI 与用户 `pip install datainfra[extra]` 走同一条路径。
 
 构建与装机（库独有，装不上等于没发布）：
 
@@ -97,7 +101,7 @@ flowchart LR
 | `src/datainfra/encoder/` | L2：编码实现（JSON 行 / 表行）；与 reader 互为镜像 |
 | `src/datainfra/export/` | 终端层：pandas、JSONL、MCP 描述 |
 | `src/datainfra/catalogs/` | L4：名字 → 工厂的注册表 |
-| `examples/` | 六个可运行示例，兼作使用文档 |
+| `examples/` | 七个可运行示例，兼作使用文档 |
 | `scripts/` | 门禁脚本，属正式资产，同样适用全部代码规范 |
 | `tests/contract/` | 逐源契约：六条不变量 + 见证组合；`support.py` 是假源 |
 | `tests/unit/` | 单测：值对象规则与内核原语 |

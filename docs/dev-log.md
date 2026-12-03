@@ -4,6 +4,23 @@
 
 > 一条记录 = 一次合并的变更。倒序排列，最新在最上。六项必填：变更、为什么、影响面、验证、文档、遗留。
 
+## 2026-12-03 · chore(ci): 升级 Node 24 action、拉取 submodule、CI 依赖改为枚举 extras
+
+- **变更**：`ci.yaml` / `publish.yml` 的 action 升到 Node 24 版本（checkout v6、setup-python v6、
+  upload-artifact v7、download-artifact v8）；质量作业 checkout 加 `submodules: recursive`，
+  Gate 1 从「找不到就跳过」改为硬失败，并把 `examples` 纳入检查范围；安装步骤改为读取
+  `pyproject.toml` 枚举所有 extra；新增 `.github/dependabot.yml`（actions + pip，按周、分组）。
+- **为什么**：CI 通过但带两类告警。① Node 20 运行时已弃用，所有 action 被强制到 Node 24，
+  版本不升就一直在日志里刷噪声，且未来会真断。② `check_style.py` 住在 submodule 里，
+  checkout 没拉子模块 → 门禁**静默跳过**，等于六道门只跑了五道，而结果看起来是绿的。
+  静默降级比失败更危险，所以顺手把它改成硬失败。
+- **影响面**：CI 每次多 clone 一个公开子模块（几秒）；PR 若写坏风格会立刻红；新增 extra 不再需要
+  改 CI；dependabot 每周提 PR（合并后才知道 action 大版本是否有破坏性变更）。
+- **验证**：两个工作流 YAML 解析通过；extras 枚举脚本本地跑出 `dev,pandas`；
+  八项门禁全绿（281 passed / 88.93%）。
+- **文档**：`docs/README.md` 说明 CI 装什么、check_style 覆盖 examples。
+- **遗留**：action 仍用大版本标签而非 SHA 锁定；供应链加固见 `docs/notes/security.md` §4。
+
 ## 2026-12-03 · fix: CI 缺 pandas 依赖，测试改为缺 extras 时跳过
 
 - **变更**：`.github/workflows/ci.yaml` 的测试作业改为 `pip install -e ".[dev,pandas]"`；
