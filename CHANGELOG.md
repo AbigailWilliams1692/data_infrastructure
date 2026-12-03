@@ -5,7 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [未发布]
+## [0.7.1] - 2026-12-03
+
+一个补丁版本，只有一处行为收紧，其余是文档。
+
+### Fixed
+
+- `HttpTransport` 静默忽略 `Cursor(offset=...)`：offset 分页的 API（EIA、FRED 这类）会因此
+  反复请求第一页，而调用方只看到「数据重复」，`max_steps` 报错时还会误判成「查询太大」。
+  现在与 `token` 游标一致直接报 `SpecError`，消息给出两条可行路径：每页一个
+  `Step(params={"offset": ...})`，或包一层传输翻译。
+  **这是行为收紧**：以前静默给出重复数据，现在会失败。
+- 发布预检改为从 wheel 的 `METADATA` 读发行名再查 PyPI，并把名字打进日志：publisher 挂在
+  `data-infrastructure` 而发行包叫 `datainfra` 的那类失败，现在一眼可判。
 
 ### Added
 
@@ -13,13 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   六段可复制骨架、14 条陷阱、平台分层与领域建议（期货/体育）、提交前验证清单。
 - `AGENTS.md` 增一条分岔：「用这个库搭新项目」读上表那份，本文与技能不覆盖该场景。
 
-### Fixed
+### Known
 
-- `HttpTransport` 静默忽略 `Cursor(offset=...)`：offset 分页的 API 会因此反复取第一页，
-  而调用方只看到「数据重复」。现在与 `token` 游标一样直接报 `SpecError`，消息里给出两条
-  可行路径（每页一个 `Step(params={"offset": ...})`，或包一层传输翻译）。
-- 发布预检改为从 wheel 的 `METADATA` 读发行名再查 PyPI，并把名字打进日志：publisher 挂在
-  `data-infrastructure` 而发行包叫 `datainfra` 的那类失败，现在一眼可判。
+- offset 分页仍非一等能力（`tech-debt` #42）：接第三家时按声明式分页改造。
 
 ## [0.7.0] - 2026-12-03（首个公开版本）
 

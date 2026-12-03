@@ -131,6 +131,7 @@ CI 没装」的假绿，也让 CI 与用户 `pip install datainfra[extra]` 走�
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-12-03 | `0.7.1`：offset 游标改为报错（此前静默重复第一页）、面向 Agent 的使用指南，282 例 |
 | 2026-12-02 | 批次转换方法、`ExportError` 补进门面、CSV 公式防护、token 游标护栏，262 例 |
 | 2026-12-02 | CSV 双向管道、`PageLimitError`、JSON 字段映射、供应商新源模板，251 例 |
 | 2026-12-02 | P4：出口（pandas/JSONL/MCP）、注册表、CLI、文件传输、六个示例，229 例 |
