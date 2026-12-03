@@ -4,6 +4,23 @@
 
 > 一条记录 = 一次合并的变更。倒序排列，最新在最上。六项必填：变更、为什么、影响面、验证、文档、遗留。
 
+## 2026-12-03 · release: 0.7.0 已上线 PyPI
+
+- **结果**：`datainfra 0.7.0` 在 PyPI 上生效（wheel 139 KB / sdist 105 KB，15:31 上传），
+  `Publish` 工作流的 guard / build / publish 三个作业全绿。首发被拒的根因是 publisher 挂在
+  `data-infrastructure`（仓库名）下而发行包叫 `datainfra`，改配 pending publisher 后重跑成功。
+- **隔离安装验证**（临时 venv，验完即删，不触碰开发环境）：wheel 与 sdist 两条路径都 exit 0；
+  `pip list` 只有 `datainfra`（零运行时依赖）；`import datainfra` 后 pandas 不在 `sys.modules`；
+  `datainfra --help` 正常；`py.typed` 随包；用装好的包读一份 CSV 得 2 行且 `to_json` /
+  `to_jsonl` 可用。
+- **来源证明**：PyPI integrity API 返回 attestation bundle，publisher 记录为
+  `GitHub AbigailWilliams1692/data_infrastructure publish.yml`——「这个文件由哪次工作流产出」
+  可被第三方验证。
+- **影响**：0.7.0 在 PyPI 上不可覆盖，任何改动都必须发新版本；发布不需要人工点网页，
+  推 `v*` 标签即触发。
+- **遗留**：`data-infrastructure` 空项目仍挂在账户下；重跑历史运行时用的是标签处的 workflow，
+  因此「回显上传名」的预检从 0.8.0 起才生效。
+
 ## 2026-12-03 · fix(release): 首发失败的真因是项目名不一致，预检改为回显上传名
 
 - **变更**：`publish.yml` 的预检从「硬编码查 `datainfra`」改为**从构建产物读 `[project].name`**
