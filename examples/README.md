@@ -73,8 +73,8 @@ source = RestJsonSource(datasets=(MY_DATASET,), policies=policies)
 注册表放进任意可导入的模块并暴露 `build_registry()`，然后：
 
 ```bash
-python -m datainfra --module my_project.registry catalog
-python -m datainfra --module my_project.registry tools
+datainfra --module my_project.registry catalog
+datainfra --module my_project.registry tools
 python -m datainfra --module my_project.registry fetch \
     --source vendorx --dataset vendorx.bars.daily \
     --params '{"symbol": "AAPL", "start": "2026-12-01"}' --format jsonl

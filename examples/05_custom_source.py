@@ -49,7 +49,6 @@ from datainfra import (
     SourceSpec,
     Step,
 )
-from datainfra.export import to_records
 from datainfra.policy import Backoff, RetryPolicy
 from datainfra.reader.json import JsonReader
 from datainfra.transport.http import HttpTransport
@@ -270,7 +269,7 @@ def main() -> None:
 
         requests = batch.provenance.physical_requests
         print(f"3 天数据 -> {batch.row_count} 行，{requests} 次请求")
-        for row in to_records(batch):
+        for row in batch.to_records():
             print(f"  {row['ts']}  {row['symbol']}  {row['close']}")
 
         print("\n注意：源码里没有一行计算日期窗口以外的请求逻辑——")

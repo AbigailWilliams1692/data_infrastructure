@@ -25,7 +25,6 @@
 
 # Local Modules
 from datainfra import TransportError
-from datainfra.export import to_records
 from datainfra.sources import RssSource
 
 ################################################################################
@@ -57,7 +56,7 @@ def main() -> None:
     )
 
     # 列名由声明决定：title / link / published_at，与底层 XML 标签无关
-    for item in to_records(batch)[:5]:
+    for item in batch.to_records()[:5]:
         print(f"  [{item['published_at']}] {item['title'][:70]}")
 
     # 想换一家媒体只改 URL，下游代码一行不动

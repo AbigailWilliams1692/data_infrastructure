@@ -328,7 +328,7 @@ class Source:
         attempts = 0
         retries = 0
         owner = RETRY_OWNER_NONE
-        payload: Mapping[str, Any] = {}
+        payload: Any = {}
 
         for index in range(batches):
             chunk = records[index * size : (index + 1) * size]

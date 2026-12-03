@@ -41,6 +41,13 @@ WRITABLE_MODES: Final[frozenset[str]] = frozenset(
     {WriteMode.APPEND.value, WriteMode.REPLACE.value}
 )
 
+# 表格软件会把这些开头的单元格当成公式执行（CSV injection）。
+# 只在显式开启防护时处理：默认不改数据，机器往返优先。
+_FORMULA_PREFIXES: Final[frozenset[str]] = frozenset({"=", "+", "-", "@", "\t", "\r"})
+
+# 前缀单引号是表格软件里「按文本处理」的写法，读回去时仍是字符
+_FORMULA_GUARD: Final[str] = "'"
+
 
 ################################################################################
 # Module Classes
@@ -63,6 +70,7 @@ class CsvTransport(FileTransport):
     :param root: Directory the locators are resolved against.
     :param encoding: Text encoding used to read and write files.
     :param delimiter: Field separator.
+    :param formula_guard: Whether to neutralise cells a spreadsheet would run.
     """
 
     ############################################################################
@@ -80,6 +88,7 @@ class CsvTransport(FileTransport):
         *,
         encoding: str = DEFAULT_ENCODING,
         delimiter: str = ",",
+        formula_guard: bool = False,
     ) -> None:
         """
         Resolve the root and the dialect.
@@ -87,9 +96,13 @@ class CsvTransport(FileTransport):
         :param root: Directory the locators are resolved against.
         :param encoding: Text encoding used to read and write files.
         :param delimiter: Field separator.
+        :param formula_guard: Whether to neutralise cells a spreadsheet would
+            treat as a formula. Off by default: it changes the bytes on disk, so
+            a machine reading the file back would see the added prefix.
         """
         super().__init__(root, encoding=encoding)
         self._delimiter = delimiter
+        self._formula_guard = formula_guard
 
     ############################################################################
     # Core Instance Methods
@@ -226,6 +239,12 @@ class CsvTransport(FileTransport):
             return value.isoformat()
         if isinstance(value, bool):
             return "true" if value else "false"
+
+        # 防护只对字符串生效：数值 -1.5 的开头也是 "-"，但它不是公式
+        if isinstance(value, str):
+            if self._formula_guard and value[:1] in _FORMULA_PREFIXES:
+                return f"{_FORMULA_GUARD}{value}"
+            return value
         return str(value)
 
     def _append(self, path: Path, text: str, dataset: str) -> None:

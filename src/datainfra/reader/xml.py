@@ -12,7 +12,7 @@
 # Standard Libraries
 import xml.etree.ElementTree as ElementTree
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Final
 
 # Local Modules
 from datainfra.contract.dataset import DatasetSpec
@@ -34,6 +34,30 @@ def _local_name(tag: str) -> str:
     """
     # 带命名空间的标签形如 {uri}name，取最后一段才能按名字匹配
     return tag.rsplit("}", 1)[-1]
+
+
+# DOCTYPE 是实体扩展与外部实体引用的入口；RSS / Atom 从不需要它
+_DOCTYPE_MARKER: Final[str] = "<!DOCTYPE"
+
+
+def _reject_doctype(payload: str, spec: DatasetSpec) -> None:
+    """
+    Refuse documents that declare a DOCTYPE.
+
+    ``xml.etree`` does not expand external entities, but a DOCTYPE still
+    enables internal entity expansion (billion laughs) and is never part of a
+    feed. Refusing it keeps the parser on the predictable path.
+
+    :param payload: XML text from the transport.
+    :param spec: Declaration used for error context.
+    :raises DecodeError: If the document declares a DOCTYPE.
+    """
+    # 大小写与空白都不重要：只要出现 doctype 就换一个可读的错误
+    if _DOCTYPE_MARKER in payload.upper():
+        raise DecodeError(
+            f"xml of {spec.name!r} declares a DOCTYPE, which is not supported",
+            dataset=spec.name,
+        )
 
 
 ################################################################################
@@ -97,6 +121,7 @@ class XmlReader:
 
         # 解析失败说明响应被截断或不是 XML，必须当场报出而不是返回空页
         try:
+            _reject_doctype(payload, spec)
             root = ElementTree.fromstring(payload)  # noqa: S314
         except ElementTree.ParseError as error:
             message = f"invalid xml for {spec.name!r}: {error}"

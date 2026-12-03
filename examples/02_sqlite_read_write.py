@@ -27,7 +27,6 @@ from dataclasses import replace
 
 # Local Modules
 from datainfra import CapabilityError
-from datainfra.export import to_records
 from datainfra.sources import BARS, CsvFileSource, SqliteSource
 
 
@@ -74,7 +73,7 @@ def main() -> None:
         f"\n读回 {batch.row_count} 行（page_size=2，所以发了 "
         f"{batch.provenance.physical_requests} 次请求）"
     )
-    for row in to_records(batch):
+    for row in batch.to_records():
         print(f"  {row['track_id']:>2}  {row['name']:<20} {row['unit_price']}")
 
     # 只读数据集：声明里没有 write，写它会得到明确的能力错误。

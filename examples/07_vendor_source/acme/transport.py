@@ -90,7 +90,9 @@ class AcmeTransport:
         if request.cursor is not None and request.cursor.token is not None:
             params = dict(request.params)
             params[self._cursor_param] = request.cursor.token
-            actual = replace(request, params=params)
+            # 参数化之后必须清掉游标：token 已经被翻译成查询参数，
+            # 再往下传会让内层传输看到一个它无法表达的位置
+            actual = replace(request, params=params, cursor=None)
 
         response = self._inner.send(actual)
         return replace(response, cursor=self._next_cursor(response.payload))

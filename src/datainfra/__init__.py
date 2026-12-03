@@ -25,6 +25,7 @@ from datainfra.contract import (
     DecodeError,
     Encoder,
     ErrorStage,
+    ExportError,
     Field,
     FieldType,
     Kind,
@@ -58,6 +59,11 @@ from datainfra.contract import (
 )
 from datainfra.kernel import Catalog, Plan, Source, Step
 
+# 导入出口层只是为了登记 RecordBatch 的转换方法（to_records / to_dataframe /
+# to_jsonl / to_json）。契约层不能反向依赖它，所以由门面来做这件事：
+# 少了这一行，用户拿到 batch 后调 .to_dataframe() 会得到「没有登记转换器」。
+import datainfra.export  # noqa: F401  # isort: skip
+
 ################################################################################
 # Module Constants
 ################################################################################
@@ -75,6 +81,7 @@ __all__ = [
     "DecodedPage",
     "Encoder",
     "ErrorStage",
+    "ExportError",
     "Field",
     "FieldType",
     "Kind",

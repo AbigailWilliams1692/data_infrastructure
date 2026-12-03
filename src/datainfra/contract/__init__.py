@@ -18,6 +18,7 @@ from datainfra.contract.errors import (
     DatasetNotFoundError,
     DecodeError,
     ErrorStage,
+    ExportError,
     MissingCredentialError,
     PageLimitError,
     ParamError,
@@ -51,6 +52,7 @@ from datainfra.contract.records import (
     Record,
     RecordBatch,
     Schema,
+    register_exporter,
 )
 from datainfra.contract.secret import Secret
 from datainfra.contract.write import WriteMode, WriteReceipt, WriteSpec
@@ -72,6 +74,7 @@ __all__ = [
     "DecodedPage",
     "Encoder",
     "ErrorStage",
+    "ExportError",
     "Field",
     "FieldType",
     "Kind",
@@ -104,4 +107,5 @@ __all__ = [
     "WriteMode",
     "WriteReceipt",
     "WriteSpec",
+    "register_exporter",
 ]

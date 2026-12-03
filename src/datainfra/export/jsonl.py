@@ -49,6 +49,31 @@ def to_jsonl(batch: RecordBatch) -> str:
     return "".join(f"{line}\n" for line in lines)
 
 
+def to_json(batch: RecordBatch, *, indent: int | None = None) -> str:
+    """
+    Render a batch as one JSON array.
+
+    The other JSON spelling: a single document instead of one object per line.
+    Use it when something downstream expects an array — a tool response, a
+    config file, a test fixture — and ``to_jsonl`` when the result may grow or
+    be appended to.
+
+    :param batch: Batch to render.
+    :param indent: Indentation passed to the JSON encoder, ``None`` for compact.
+    :return: JSON array text, ``[]`` for an empty batch.
+    :raises ExportError: If a value cannot be serialized.
+    """
+    try:
+        # ensure_ascii=False 让中文保持可读；默认序列化器复用同一套时间规则
+        return json.dumps(
+            to_records(batch), ensure_ascii=False, indent=indent, default=_default
+        )
+    except (TypeError, ValueError) as error:
+        raise ExportError(
+            f"cannot serialize batch of {batch.provenance.dataset!r}: {error}"
+        ) from error
+
+
 def write_jsonl(batch: RecordBatch, path: str | Path, *, append: bool = False) -> Path:
     """
     Write a batch to a JSON Lines file.

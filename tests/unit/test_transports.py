@@ -209,3 +209,39 @@ class MemoryTransportStub:
         """
         # 无状态桩，无需清理
         return
+
+
+def test_http_refuses_a_token_cursor() -> None:
+    """
+    Verify a cursor this transport cannot express fails instead of looping.
+    """
+    # token 的参数名由供应商决定：静默忽略它会让翻页反复取第一页
+    transport = HttpTransport("https://api.example.com")
+
+    with pytest.raises(SpecError, match="token cursor"):
+        transport.prepare(
+            TransportRequest(
+                dataset="bars",
+                locator="/bars",
+                cursor=Cursor(token="page-2"),
+            )
+        )
+
+
+def test_sql_rejects_an_unsafe_filter_name() -> None:
+    """
+    Verify filter names are whitelisted, not just filter values.
+    """
+    # 列名位置无法参数化，拼进去的就是标识符；名字不校验等于留了第二个注入面
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE Track (TrackId INTEGER)")
+    transport = SqlTransport(connection)
+
+    with pytest.raises(SpecError, match="unsafe filter identifier"):
+        transport.send(
+            TransportRequest(
+                dataset="tracks",
+                locator="Track",
+                params={"TrackId = 1 OR 1": 1},
+            )
+        )

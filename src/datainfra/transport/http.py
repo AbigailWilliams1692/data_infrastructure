@@ -18,8 +18,8 @@ from collections.abc import Callable, Mapping
 from datetime import date, datetime
 from typing import Any, Final, NamedTuple
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urljoin
-from urllib.request import Request, urlopen
+from urllib.parse import SplitResult, urlencode, urljoin, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 # Local Modules
 from datainfra.contract.errors import (
@@ -51,6 +51,27 @@ RETRYABLE_STATUS: Final[frozenset[int]] = frozenset({500, 502, 503, 504})
 
 # 未给出 charset 时按 UTF-8 解码，绝大多数 JSON API 如此
 DEFAULT_CHARSET: Final[str] = "utf-8"
+
+# 凭据可能出现在查询串里（ApiKey(query_param=...)），错误消息与日志只允许
+# 出现 scheme/host/path；查询串与用户信息必须抹掉
+_REDACTED: Final[str] = "?<redacted>"
+
+# 头名里出现这些片段就按凭据对待：够宽，才不会漏掉 X-Acme-Key 这类自定义头
+_CREDENTIAL_HINTS: Final[tuple[str, ...]] = (
+    "authorization",
+    "api-key",
+    "apikey",
+    "key",
+    "token",
+    "secret",
+    "password",
+)
+
+# 明文 http 只在回环上放行：本地假服务器不涉密，公网明文不行
+_LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"localhost", "127.0.0.1", "::1"})
+
+# 默认端口：比较同源时要把「没写端口」与「写了默认端口」视为同一个
+_DEFAULT_PORTS: Final[dict[str, int]] = {"http": 80, "https": 443}
 
 
 ################################################################################
@@ -86,9 +107,122 @@ def _json_default(value: Any) -> str:
     raise TypeError(f"object of type {type(value).__name__} is not JSON serializable")
 
 
+def _printable_url(url: str) -> str:
+    """
+    Render a URL without the parts that can carry a credential.
+
+    :param url: URL as rendered for the wire.
+    :return: ``scheme://host/path`` with the query string replaced.
+    """
+    # 查询串里的 api_key / token 与 URL 内的用户信息都不该进入日志
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    base = f"{parts.scheme}://{host}{parts.path}"
+    return f"{base}{_REDACTED}" if parts.query else base
+
+
+def _same_host(first: str, second: str) -> bool:
+    """
+    Tell whether two URLs address the same host.
+
+    :param first: URL that produced the redirect.
+    :param second: Redirect target.
+    :return: ``True`` when the host names match, case insensitively.
+    """
+    left = urlsplit(first)
+    right = urlsplit(second)
+    if (left.hostname or "").lower() != (right.hostname or "").lower():
+        return False
+    # 同主机换端口可能是同一台机器上的另一个服务，凭据不该跟过去；
+    # 只有 http→https 的整体升级算同源（那是同一个人在加密）
+    if _effective_port(left) == _effective_port(right):
+        return True
+    return left.scheme == "http" and right.scheme == "https"
+
+
+def _effective_port(parts: SplitResult) -> int | None:
+    """
+    Return the port a URL actually connects to.
+
+    :param parts: Parsed URL.
+    :return: Explicit port, or the scheme default.
+    """
+    # 显式端口优先，否则按方案补默认值，否则 http 与 https 永远比不相等
+    if parts.port is not None:
+        return parts.port
+    return _DEFAULT_PORTS.get(parts.scheme.lower())
+
+
+def _is_credential_header(name: str) -> bool:
+    """
+    Tell whether a header name suggests a credential.
+
+    :param name: Header name.
+    :return: ``True`` when the name matches a credential hint.
+    """
+    # 按片段匹配而不是精确名单：自定义鉴权头（X-Acme-Key）同样要拦住
+    lowered = name.lower()
+    return any(hint in lowered for hint in _CREDENTIAL_HINTS)
+
+
 ################################################################################
 # Module Classes
 ################################################################################
+class _SameHostRedirectHandler(HTTPRedirectHandler):
+    """
+    Follow redirects only while they stay on the same host.
+
+    urllib copies every non-content header onto a redirect, including
+    ``Authorization`` and ``X-API-Key``. A vendor with an open redirect, or a
+    response altered in transit, would therefore hand the caller's credential
+    to a third party. Refusing the hop is cheaper than teaching every caller to
+    audit the redirect chain, and JSON APIs rarely redirect across hosts.
+
+    A downgrade from https to http is refused for the same reason: the
+    credential would keep travelling, just in clear text.
+    """
+
+    def redirect_request(
+        self,
+        req: Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> Request | None:
+        """
+        Decide whether one redirect hop is allowed.
+
+        :param req: Request that received the redirect.
+        :param fp: Response file object supplied by urllib.
+        :param code: HTTP status of the redirect.
+        :param msg: HTTP reason phrase.
+        :param headers: Response headers.
+        :param newurl: Redirect target.
+        :return: The followed request, or ``None`` to stop.
+        :raises TransportError: If the target leaves the origin host.
+        """
+        target = urlsplit(newurl)
+        if target.scheme.lower() not in ALLOWED_SCHEMES:
+            message = f"refusing redirect to a {target.scheme!r} URL"
+            raise TransportError(message, retryable=False)
+        if not _same_host(req.full_url, newurl):
+            original = urlsplit(req.full_url).hostname or ""
+            message = (
+                f"refusing cross-host redirect from {original!r} to "
+                f"{target.hostname or ''!r}: credentials would travel with it"
+            )
+            raise TransportError(message, retryable=False)
+        if urlsplit(req.full_url).scheme == "https" and target.scheme != "https":
+            raise TransportError(
+                "refusing https-to-http redirect: the request would go out in "
+                "clear text",
+                retryable=False,
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 class PreparedHttpRequest(NamedTuple):
     """
     Everything a signer needs to canonicalize one request.
@@ -167,6 +301,8 @@ class HttpTransport:
         self._headers = dict(headers or {})
         self._method = method.upper()
         self._signer = signer
+        # opener 只替换重定向处理器，其余默认行为（TLS 校验、代理）保持不变
+        self._opener = build_opener(_SameHostRedirectHandler())
 
     ############################################################################
     # Core Instance Methods
@@ -184,9 +320,19 @@ class HttpTransport:
         :param request: Request to prepare.
         :return: Prepared request.
         """
-        # 游标里的完整 URL 优先级最高，模板与参数在这一步都不再参与
+        # 游标里的完整 URL 优先级最高，模板与参数在这一步都不再参与。
+        # 但它来自服务端响应头，必须先过一遍边界检查才能当请求目标。
         cursor = request.cursor
+        if cursor is not None and cursor.token is not None:
+            # token 游标的参数名由供应商决定，这里猜一个名字只会静默重复第一页
+            message = (
+                f"{request.dataset!r} carries a token cursor, which this "
+                "transport does not consume; wrap it and translate the token "
+                "into a query parameter, then clear the cursor"
+            )
+            raise SpecError(message)
         if cursor is not None and cursor.next_url is not None:
+            self._check_next_url(cursor.next_url, request)
             return self._finish(
                 url=cursor.next_url, request=request, query={}, body=request.body
             )
@@ -224,8 +370,8 @@ class HttpTransport:
 
         # 网络层失败一律收敛成 TransportError，保留原因链
         try:
-            # noqa: S310 —— 方案已在构造期限定为 http/https，此处不再接受 file://
-            with urlopen(http_request, timeout=self._timeout) as response:  # noqa: S310
+            # 重定向由 _SameHostRedirectHandler 把关，跨主机一律拒绝
+            with self._opener.open(http_request, timeout=self._timeout) as response:
                 raw = response.read()
                 charset = response.headers.get_content_charset() or DEFAULT_CHARSET
                 headers = {
@@ -299,6 +445,8 @@ class HttpTransport:
             view = RequestView(method=method, url=url, headers=headers, body=body)
             headers.update(self._signer(view))
 
+        # 凭据不允许走明文：这是配置问题，报 SpecError 比静默发出去有用
+        self._check_cleartext(url, headers, merged)
         return PreparedHttpRequest(method=method, url=url, headers=headers, body=body)
 
     def _serialize(
@@ -328,7 +476,9 @@ class HttpTransport:
         try:
             encoded = json.dumps(body, ensure_ascii=False, default=_json_default)
         except (TypeError, ValueError) as error:
-            message = f"cannot serialize body for {prepared.url}: {error}"
+            message = (
+                f"cannot serialize body for {_printable_url(prepared.url)}: {error}"
+            )
             raise DecodeError(message) from error
 
         # 只有我们序列化时才补 Content-Type，调用方显式给的不覆盖
@@ -364,6 +514,79 @@ class HttpTransport:
         rendered = template.format(**values)
         remaining = {key: value for key, value in params.items() if key not in used}
         return rendered, remaining
+
+    def _check_next_url(self, url: str, request: TransportRequest) -> None:
+        """
+        Validate a server supplied next-page URL before using it.
+
+        The cursor comes from the response, so a hostile or compromised server
+        chooses the next request target. Without this check it can point the
+        client at ``file:///…`` (the body then carries local file contents into
+        the dataset) or at another host, where the credential headers would
+        travel along.
+
+        :param url: Next page URL taken from the ``Link`` header.
+        :param request: Request that produced it, used for error context.
+        :raises TransportError: If the scheme or host is not acceptable.
+        """
+        parts = urlsplit(url)
+        if parts.scheme.lower() not in ALLOWED_SCHEMES:
+            message = (
+                f"refusing next page URL with scheme {parts.scheme!r} "
+                f"for {request.dataset!r}"
+            )
+            raise TransportError(message, dataset=request.dataset, retryable=False)
+
+        # URL 内的用户信息会把凭据塞进日志与代理，直接拒绝
+        if parts.username is not None or parts.password is not None:
+            message = f"refusing next page URL with userinfo for {request.dataset!r}"
+            raise TransportError(message, dataset=request.dataset, retryable=False)
+
+        # 分页跨主机意味着凭据跟着换主人；本库不做这种猜测。
+        # base_url 为空时（locator 自带完整 URL）从 locator 推出源主机，
+        # 推不出来就拒绝：无法校验边界的翻页不如不翻。
+        origin = urlsplit(self._base_url).hostname if self._base_url else None
+        if origin is None:
+            origin = urlsplit(request.locator).hostname
+        if origin is not None and (parts.hostname or "").lower() != origin.lower():
+            message = (
+                f"refusing next page URL on host {parts.hostname or ''!r} "
+                f"for {request.dataset!r}: base host is {origin!r}"
+            )
+            raise TransportError(message, dataset=request.dataset, retryable=False)
+
+    def _check_cleartext(
+        self, url: str, headers: Mapping[str, str], query: Mapping[str, Any]
+    ) -> None:
+        """
+        Refuse to put credentials on a plain-text connection.
+
+        Credentials travel in two places: a header (``Authorization``) or the
+        query string (``ApiKey(query_param="api_key")``). Checking only the
+        header would wave the second spelling straight through.
+
+        :param url: Final request URL.
+        :param headers: Final header set, including policy contributions.
+        :param query: Final query parameters, including policy contributions.
+        :raises SpecError: If a credential would travel over plain http to a
+            non-loopback host.
+        """
+        # 没有凭据就没有可窃取的东西，明文 http 的公开端点照常可用
+        carries = any(_is_credential_header(name) for name in headers) or any(
+            _is_credential_header(name) for name in query
+        )
+        if not carries:
+            return
+        parts = urlsplit(url)
+        if parts.scheme == "https":
+            return
+        host = (parts.hostname or "").lower()
+        if host in _LOOPBACK_HOSTS or host.endswith(".localhost"):
+            return
+        raise SpecError(
+            f"refusing to send credentials to {host or 'this host'!r} over plain "
+            "http; use https or point the source at a loopback address"
+        )
 
     def _next_cursor(self, headers: Mapping[str, str]) -> Cursor | None:
         """

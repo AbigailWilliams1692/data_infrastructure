@@ -15,7 +15,7 @@
 1. 构造一个源不需要网络，也不需要凭据；
 2. `catalog()` 能问出这个源提供什么；
 3. `fetch()` 拿到的是带 schema 与出处的批次，不是裸字典；
-4. 同一批数据可以直接变成 DataFrame；
+4. 同一批数据可以直接变成 DataFrame（`batch.to_dataframe()`）；
 5. 同一个源也能 `write()` 回去——CSV 不只是只读的。
 """
 
@@ -29,7 +29,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 # Local Modules
-from datainfra.export import to_frame
 from datainfra.sources import CsvFileSource
 
 ################################################################################
@@ -62,8 +61,9 @@ def main() -> None:
     print(f"duration_ms={batch.provenance.duration_ms:.1f}")
     print(f"physical_requests={batch.provenance.physical_requests}")
 
-    # 分析代码最常走这一步：附带类型的表
-    frame = to_frame(batch)
+    # 分析代码最常走这一步：附带类型的表。
+    # to_dataframe 直接长在批次上，不必再 import 一个转换函数
+    frame = batch.to_dataframe()
     print("\n", frame.to_string(index=False), sep="")
 
     # 按标的过滤是分析里最常见的动作，过滤之后再算一次均价

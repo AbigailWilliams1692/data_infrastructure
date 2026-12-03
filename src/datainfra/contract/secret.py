@@ -58,7 +58,9 @@ class Secret:
         """
         # 只校验形态，不回显内容：异常也会进日志，任何取值都可能泄漏
         if not isinstance(value, str) or not value:
-            raise SpecError(f"credential {name or '<unnamed>'!r} must be a non-empty")
+            raise SpecError(
+                f"credential {name or '<unnamed>'!r} must be a non-empty string"
+            )
 
         # 直接存字符串，不做编码转换：调用方负责给出正确形态
         self._value = value

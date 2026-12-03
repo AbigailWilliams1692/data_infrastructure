@@ -29,7 +29,7 @@ from datainfra.contract.query import Cursor
 ################################################################################
 # 表名不能参数化，只能靠白名单形状校验；这是本层唯一的字符串拼 SQL 点
 _IDENTIFIER_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$"
+    r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?\Z"
 )
 
 # 默认每页行数：翻页由 offset 游标驱动，不给上限会一次性拉全表
@@ -131,6 +131,11 @@ class SqlTransport:
             for key, value in request.params.items()
             if value is not None and key not in {"limit", "offset"}
         }
+        # 参数名同样拼进语句（列名位置无法占位），必须逐个过白名单
+        for name in filters:
+            if _IDENTIFIER_PATTERN.match(name) is None:
+                raise SpecError(f"unsafe filter identifier: {name!r}")
+
         clause = ""
         values: list[Any] = []
         if filters:

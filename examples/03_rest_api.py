@@ -45,7 +45,6 @@ from datainfra import (
     Secret,
     TransportError,
 )
-from datainfra.export import to_frame
 from datainfra.policy import (
     AuthManager,
     Backoff,
@@ -139,7 +138,7 @@ def main() -> None:
     print(f"物理请求数    : {batch.provenance.physical_requests}")
 
     # 出处里的 physical_requests 是真实发出的请求数，包含重试
-    frame = to_frame(batch)
+    frame = batch.to_dataframe()
     print("\n最近 5 条：")
     print(frame[["number", "state", "title"]].head(5).to_string(index=False))
 

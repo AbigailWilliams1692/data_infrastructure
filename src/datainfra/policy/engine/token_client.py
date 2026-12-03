@@ -15,7 +15,7 @@ import json
 from collections.abc import Mapping
 from typing import Any, Final
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 # Local Modules
@@ -78,6 +78,9 @@ class UrllibTokenClient:
         :raises RateLimitError: If the endpoint reports quota exhaustion.
         :raises DecodeError: If the body is not valid JSON.
         """
+        # 密钥在这一次请求里交出，链路不安全就先拒绝，别等到发出去才发现
+        _check_token_url(url)
+
         # 令牌请求与数据请求共用配额，避免「总请求数没超却被封」
         if self._limiter is not None:
             self._limiter.acquire()
@@ -112,3 +115,28 @@ class UrllibTokenClient:
         if not isinstance(decoded, dict):
             raise AuthError("token endpoint returned a non-object body")
         return decoded
+
+
+def _check_token_url(token_url: str) -> None:
+    """
+    Refuse to exchange a client secret over plain text.
+
+    A token endpoint is where the long-lived secret is handed over. Sending it
+    over ``http`` would disclose it once and permanently, so the check happens
+    before the first byte goes out.
+
+    :param token_url: Token endpoint from the scheme.
+    :raises AuthError: If the URL is not https and not loopback.
+    """
+    parts = urlsplit(token_url)
+    if parts.scheme == "https":
+        return
+    host = (parts.hostname or "").lower()
+    # 回环上的测试服务器没有可窃听的链路，其余一律要求 https
+    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".localhost"):
+        return
+    raise AuthError(
+        f"refusing to send a token request to {host or 'this host'!r} over "
+        "plain http; use an https token endpoint",
+        source=None,
+    )

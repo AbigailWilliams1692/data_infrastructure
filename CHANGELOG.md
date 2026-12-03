@@ -5,10 +5,20 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.7.0] - 未发布（CSV 双向管道）
+## [0.7.0] - 2026-12-03（首个公开版本）
 
 ### Added
 
+- 命令行入口 `datainfra`（`[project.scripts]`）：`datainfra catalog` 与
+  `python -m datainfra catalog` 等价。
+- `RecordBatch.to_records()` / `to_dataframe()` / `to_json()` / `to_jsonl()`：
+  转换方法长在批次上，调用方不再需要额外 `import` 一个函数。实现走契约层的
+  转换器登记表（`register_exporter` / `convert_batch`），出口层在导入时登记，
+  依赖方向仍是单向，pandas 仍是 extras。
+- `export.to_json()`：把批次渲染成一个 JSON 数组，`indent` 可选；JSON Lines 仍由
+  `to_jsonl()` 提供。
+- `CsvTransport(formula_guard=True)`：把 `= + - @` 开头的**字符串**单元格加上前缀，
+  防止表格软件当公式执行。默认关闭，避免改变机器往返的字节。
 - `transport/csv.py`：`CsvTransport`。读路径返回原文供 `CsvReader`；写路径接受列式载荷，
   按 `append` 追加（表头只写一次）或 `replace` 原子替换（临时文件 + `os.replace`）。
 - `CsvFileSource` 的 `file.bars` 声明 `WriteSpec(APPEND)`，本地 CSV 因此可读可写。
@@ -24,6 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- 覆盖率门禁：`[tool.coverage.report] fail_under = 85`（分支覆盖），门禁命令
+  `pytest -q --cov` 因覆盖率不足而失败；当前 88%。不带 `--cov` 时只跑测试。
+- `pre-commit install` 已执行，提交前跑 ruff / ruff-format / `check_imports` / `check_composition` 四个钩子。
+- 发布走 `.github/workflows/publish.yml`（Trusted Publishing / OIDC），标签、版本号与 CHANGELOG
+  三者不一致会直接拦下；支持 TestPyPI 演练。
+- PyPI 分类器从 `Pre-Alpha` 改为 `Beta`，并补上 3.12 / 3.13 / 3.14 与 Topic。
 - `Provenance.retry_owner` 的口径统一为「谁负责重试」而非「谁执行了重试」：
   写路径改为采信调度层的统计，读路径语义不变。`kernel` + `retries=0` 表示「有能力但没用到」，
   `none` 表示「这个零不含信息」。
@@ -34,8 +50,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - 写路径的 `retry_owner` 与读路径不一致（前者按 `retries` 反推，后者按策略存在性）。
 - `RestJsonSource` 在超过 100 页时抛出语义错误的 `SpecError`，且无处可调。
+- `ExportError` 未进入门面 `__all__`：公开方法会抛它，调用方却无法 `from datainfra import ExportError`。
+- `HttpTransport` 静默忽略 `Cursor(token=...)`，导致翻页反复请求第一页并最终撞上
+  `max_steps`；现在直接报 `SpecError`，提示包一层传输并清掉游标。
+- `Secret` 的构造错误消息缺字（"must be a non-empty"）。
+- `XmlReader` 拒绝声明 `DOCTYPE` 的文档：`xml.etree` 不展开外部实体，但内部实体扩展
+  （billion laughs）仍成立，而 RSS / Atom 从不需要 DOCTYPE。
+- `SqlTransport` 对过滤**参数名**做标识符白名单校验（此前只校验表名）：列名位置无法参数化，
+  不校验等于留了第二个拼接点；同时把标识符正则的 `$` 收紧为 `\Z`，避免尾随换行通过。
+- `UrllibTokenClient` 拒绝向非 https、非回环的令牌端点发请求：那一次请求交出的是长期密钥。
 
-## [0.6.0] - 未发布（P4）
+## [0.6.0] - 未单独发布（P4 开发里程碑）
 
 ### Added
 
@@ -56,7 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `TransportRequest` 增 `method` 与 `mode`，供写路径使用；读路径不受影响。
 
-## [0.5.0] - 未发布（P2b）
+## [0.5.0] - 未单独发布（P2b 开发里程碑）
 
 ### Added
 
@@ -72,7 +97,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `WriteReceipt.payload` 原样保留服务端回执，不做解析：HTTP 下是文本，需要调用方自己 `json.loads`。
 
-## [0.4.0] - 未发布（P3）
+## [0.4.0] - 未单独发布（P3 开发里程碑）
 
 ### Added
 
@@ -97,7 +122,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   消除「方案与引擎各有一个时钟」的隐性 bug。
 - 内核 `_execute` 改为返回 `(响应, AttemptStats)`，出处由统计对象填充。
 
-## [0.3.0] - 未发布（P2）
+## [0.3.0] - 未单独发布（P2 开发里程碑）
 
 ### Added
 
@@ -116,7 +141,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 解码器的 `schema` 参数改为可选：省略时使用数据集声明，使同一个源可以服务多个形状不同的数据集。
 - 内核循环由「遍历静态步骤」改为「走完静态步骤后按游标续页」，静态计划行为不变。
 
-## [0.2.0] - 未发布（P1）
+## [0.2.0] - 未单独发布（P1 开发里程碑）
 
 ### Added
 
@@ -141,7 +166,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 仍未提供任何网络传输：HTTP / SQL / 文件传输与三个样本源在 P2。
 - 尚无重试、限流与鉴权：策略在 P3；`RateLimitError` 与鉴权相关类型已在契约层预留。
 
-## [0.1.0] - 未发布（P0）
+## [0.1.0] - 未单独发布（P0 开发里程碑）
 
 ### Added
 

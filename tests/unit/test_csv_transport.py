@@ -286,3 +286,60 @@ def test_read_still_returns_raw_text(tmp_path: Path) -> None:
 
     assert isinstance(response, TransportResponse)
     assert response.payload.startswith("symbol,ts,close")
+
+
+def test_formula_guard_is_off_by_default(tmp_path: Path) -> None:
+    """
+    Verify the default keeps the bytes as given.
+
+    :param tmp_path: Temporary directory.
+    """
+    # 默认不改数据：机器往返与「写什么读什么」是更高的优先级
+    transport = CsvTransport(tmp_path)
+    transport.send(_write_request(*COLUMNS, rows=[["=1+1", "2026-12-01", 1.0]]))
+
+    assert (tmp_path / "bars.csv").read_text(encoding="utf-8").splitlines()[1] == (
+        "=1+1,2026-12-01,1.0"
+    )
+
+
+def test_formula_guard_neutralises_dangerous_leading_characters(
+    tmp_path: Path,
+) -> None:
+    """
+    Verify the opt-in guard prefixes cells a spreadsheet would execute.
+
+    :param tmp_path: Temporary directory.
+    """
+    # CSV injection：= + - @ 开头的单元格会被表格软件当公式执行
+    transport = CsvTransport(tmp_path, formula_guard=True)
+    transport.send(
+        _write_request(
+            *COLUMNS,
+            rows=[
+                ["=1+1", "2026-12-01", 1.0],
+                ["-2+3", "2026-12-01", 2.0],
+                ["@SUM(A1)", "2026-12-01", 3.0],
+            ],
+        )
+    )
+
+    lines = (tmp_path / "bars.csv").read_text(encoding="utf-8").splitlines()
+    assert lines[1].startswith("'=1+1,")
+    assert lines[2].startswith("'-2+3,")
+    assert lines[3].startswith("'@SUM(A1),")
+
+
+def test_formula_guard_leaves_numbers_and_plain_text_alone(tmp_path: Path) -> None:
+    """
+    Verify the guard only touches cells that start with a formula character.
+
+    :param tmp_path: Temporary directory.
+    """
+    # 数值与普通文本不该被加前缀，否则读回去的数据全变了
+    transport = CsvTransport(tmp_path, formula_guard=True)
+    transport.send(_write_request(*COLUMNS, rows=[["AAA", "2026-12-01", -1.5]]))
+
+    assert (tmp_path / "bars.csv").read_text(encoding="utf-8").splitlines()[1] == (
+        "AAA,2026-12-01,-1.5"
+    )

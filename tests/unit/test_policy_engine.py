@@ -27,6 +27,7 @@ from datainfra.policy import (
     OAuth2ClientCredentials,
     RetryPolicy,
     TokenBucket,
+    UrllibTokenClient,
     resolve_credential,
 )
 from datainfra.policy.schemes.base import AuthResult, TokenClient
@@ -418,3 +419,23 @@ class _BrokenScheme:
         """
         # 故意不带 source，验证引擎会补上
         raise AuthError("rejected")
+
+
+def test_token_endpoint_must_be_https() -> None:
+    """
+    Verify the client secret is not posted over plain http.
+    """
+    # 令牌端点交出的是长期密钥，走明文等于一次性泄漏
+    with pytest.raises(AuthError, match="plain http"):
+        UrllibTokenClient().post_form("http://api.example.com/token", {})
+
+
+def test_token_endpoint_on_https_is_allowed_by_the_guard() -> None:
+    """
+    Verify the guard lets an https endpoint through to the network layer.
+    """
+    # 这里只断言「没有在守卫处被拦」，真正的网络错误由下一层抛出
+    with pytest.raises((AuthError, RateLimitError)) as caught:
+        UrllibTokenClient(timeout=0.001).post_form("https://127.0.0.1:9/token", {})
+
+    assert "plain http" not in str(caught.value)

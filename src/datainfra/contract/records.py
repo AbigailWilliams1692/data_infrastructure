@@ -11,14 +11,65 @@
 # Import Libraries
 ################################################################################
 # Standard Libraries
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Any, Final, cast
 
 # Local Modules
-from datainfra.contract.errors import DecodeError, SpecError
+from datainfra.contract.errors import DecodeError, ExportError, SpecError
 from datainfra.contract.provenance import Provenance
 from datainfra.contract.query import Cursor
+
+################################################################################
+# Module Constants
+################################################################################
+# 转换器登记表：出口层在导入时填入，契约层只声明槽位。
+# 不直接 import export 是为了守住依赖方向（contract ← export），
+# 否则契约会反向依赖 pandas 那一侧，装不装 extras 都会变成契约问题。
+_CONVERTERS: Final[dict[str, Callable[..., Any]]] = {}
+
+
+################################################################################
+# Module Functions
+################################################################################
+def register_exporter(name: str, converter: Callable[..., Any]) -> None:
+    """
+    Register the implementation behind one ``RecordBatch`` conversion method.
+
+    Called by the export layer at import time. Keeping the registry here rather
+    than importing export from the contract is what lets ``import datainfra``
+    stay free of optional dependencies while still giving callers
+    ``batch.to_dataframe()``.
+
+    :param name: Converter name, e.g. ``dataframe``.
+    :param converter: Callable taking a batch and returning the converted form.
+    :raises SpecError: If the name is empty.
+    """
+    # 空名字会让登记与查找永远对不上，属于调用方的接线错误
+    if not name:
+        raise SpecError("exporter name must not be empty")
+    _CONVERTERS[name] = converter
+
+
+def convert_batch(name: str, batch: "RecordBatch", **kwargs: Any) -> Any:
+    """
+    Run the registered converter, or explain why there is none.
+
+    :param name: Converter name, e.g. ``dataframe``.
+    :param batch: Batch to convert.
+    :param kwargs: Converter specific options, e.g. ``indent``.
+    :return: Whatever the converter returns.
+    :raises ExportError: If no converter was registered under that name.
+    """
+    # 没有登记通常意味着只 import 了 contract 子模块，没经过包门面
+    converter = _CONVERTERS.get(name)
+    if converter is None:
+        raise ExportError(
+            f"no exporter registered for {name!r}; importing datainfra (or "
+            f"datainfra.export) registers the built-in conversions"
+        )
+    return converter(batch, **kwargs)
 
 
 ################################################################################
@@ -270,3 +321,45 @@ class RecordBatch:
         """
         # 避免调用方到处写 len(batch.rows)
         return len(self.rows)
+
+    def to_records(self) -> list[dict[str, Any]]:
+        """
+        Turn the batch into a list of column-keyed mappings.
+
+        :return: One mapping per row.
+        :raises ExportError: If the export layer was never imported.
+        """
+        # 等价于 datainfra.export.to_records(self)，只是不必再多 import 一次
+        # 转换器返回 Any，这里收窄成契约声明的形状
+        return cast("list[dict[str, Any]]", convert_batch("records", self))
+
+    def to_dataframe(self) -> Any:
+        """
+        Turn the batch into a pandas DataFrame.
+
+        :return: DataFrame with one column per declared field.
+        :raises ExportError: If pandas is missing or export was never imported.
+        """
+        # pandas 仍然是可选的：没装时由出口层抛 ExportError 并指明 extras
+        return convert_batch("dataframe", self)
+
+    def to_jsonl(self) -> str:
+        """
+        Render the batch as JSON Lines text.
+
+        :return: One JSON object per line, trailing newline included.
+        :raises ExportError: If a value cannot be serialized.
+        """
+        # 行式文本适合大结果与追加写，函数版仍然保留给显式调用方
+        return cast("str", convert_batch("jsonl", self))
+
+    def to_json(self, *, indent: int | None = None) -> str:
+        """
+        Render the batch as a single JSON array.
+
+        :param indent: Indentation passed to the JSON encoder.
+        :return: JSON array text, ``[]`` for an empty batch.
+        :raises ExportError: If a value cannot be serialized.
+        """
+        # 整份文档适合小结果与工具返回值；大会结果请用 to_jsonl 流式处理
+        return cast("str", convert_batch("json", self, indent=indent))
