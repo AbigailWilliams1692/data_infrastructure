@@ -8,8 +8,19 @@ Trusted Publishing（OIDC），仓库里因此没有任何可以被泄漏的发�
 ## 1. 一次性配置（只做一次）
 
 **第一次发布要用「pending publisher」，不是「trusted publisher」。** 项目还不存在时，PyPI 上没有
-项目设置页可以配 publisher——这正是 0.7.0 踩过的坑：标签推上去、guard 与 build 都过了，
-到了上传那一步才抛一个难读的 OIDC 错误，而 404 说明项目还没被创建。
+项目设置页可以配 publisher。0.7.0 就卡在这里：标签推上去、guard 与 build 都过了，
+上传那一步才抛一个难读的 OIDC 错误。
+
+配置时有两个独立的陷阱，各自都会导致 403：
+
+| 陷阱 | 表现 | 原因 |
+| --- | --- | --- |
+| 没配 pending publisher | OIDC 换令牌阶段就失败 | 项目不存在，也没有认领它的声明 |
+| **配了，但项目名与 `[project].name` 不一致** | 令牌换到了，上传被拒 | 令牌被限定在 publisher 所属的项目里，上传 `datainfra` 不能落到 `data-infrastructure` 名下 |
+
+既然「publisher 挂在哪个项目名下，就只能往那个项目发」，填表前先看一眼
+`pyproject.toml` 的 `[project] name`，用它（PyPI 规范化后的形式）原样填进去。
+发布工作流的预检会把**实际上传的名字**打进日志，失败时先看那一行。
 
 | 场景 | 去哪配 | 叫什么 |
 | --- | --- | --- |
@@ -20,7 +31,7 @@ Trusted Publishing（OIDC），仓库里因此没有任何可以被泄漏的发�
 
 | 字段 | PyPI | TestPyPI |
 | --- | --- | --- |
-| PyPI Project Name | `datainfra` | `datainfra` |
+| PyPI Project Name | `datainfra`（= `[project].name`，不是仓库名） | `datainfra` |
 | Owner | `AbigailWilliams1692` | 同左 |
 | Repository name | `data_infrastructure` | 同左 |
 | Workflow name | `publish.yml` | 同左 |

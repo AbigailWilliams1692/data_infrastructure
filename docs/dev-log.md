@@ -4,6 +4,22 @@
 
 > 一条记录 = 一次合并的变更。倒序排列，最新在最上。六项必填：变更、为什么、影响面、验证、文档、遗留。
 
+## 2026-12-03 · fix(release): 首发失败的真因是项目名不一致，预检改为回显上传名
+
+- **变更**：`publish.yml` 的预检从「硬编码查 `datainfra`」改为**从构建产物读 `[project].name`**
+  再查，并把这一名字打进日志；`docs/notes/release.md` §1 增「两个独立陷阱」表
+  （没配 pending publisher / 配了但名字不一致），字段表注明项目名要取 `pyproject` 而非仓库名。
+- **为什么**：0.7.0 的失败被我在上一轮误判为「没配 pending publisher」。实际配置是有的，
+  但 publisher 挂在 `data-infrastructure`（仓库名）名下，而发行包叫 `datainfra`——OIDC 令牌
+  被限定在 publisher 所属项目，上传自然被拒。两个陷阱的报错长得很像，只有把「我们要传的名字」
+  写进日志才能一眼区分。
+- **影响面**：预检仍是非阻断（查不到项目只 warning）；新增一次读 wheel 元数据的开销（毫秒级）；
+  改名发布时预检自动跟随，不用再改 YAML。
+- **验证**：用本机 `dist/datainfra-0.7.0-py3-none-any.whl` 实跑该步骤，输出
+  `uploading distribution: 'datainfra'` 与对应的 404 提示；两个工作流 YAML 解析通过。
+- **文档**：`docs/notes/release.md` §1。
+- **遗留**：`data-infrastructure` 这个空项目仍挂在账户下，是否删除由仓库所有者决定。
+
 ## 2026-12-03 · chore(release): 首次发布卡在 pending publisher，补预检与文档
 
 - **变更**：`publish.yml` 的 PyPI 作业加一步非阻断预检——项目在 PyPI 上返回 404 时，往日志里

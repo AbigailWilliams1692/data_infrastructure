@@ -136,23 +136,36 @@ jobs:
           name: dist
           path: dist/
 
-      - name: Preflight - 首次发布要先有 pending publisher
-        # 包名尚未占用时，"Trusted Publisher" 无处可配——必须先在 PyPI 建 pending publisher。
-        # 否则下面那步只会抛一个难读的 OIDC 错误；这里留一句人话在日志里。
+      - name: Preflight - 上传名与 publisher 的项目名必须一致
+        # 两个地方容易错：① 项目还不存在时没有项目页可配，要先建 pending publisher；
+        # ② publisher 挂在哪个项目名下，就只能往那个项目上传——名字差一个字符也是 403。
+        # 这里把「我们正在上传的名字」打进日志，失败时不用再猜是哪一个名字。
         run: |
           python - <<'PY'
+          import glob
           import urllib.error
           import urllib.request
+          import zipfile
 
+          wheel = glob.glob("dist/*.whl")[0]
+          with zipfile.ZipFile(wheel) as archive:
+              metadata = next(
+                  name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
+              )
+              lines = archive.read(metadata).decode("utf-8").splitlines()
+          upload_name = next(line[len("Name: "):] for line in lines if line.startswith("Name: "))
+          print(f"uploading distribution: {upload_name!r} ({wheel})")
+
+          url = f"https://pypi.org/pypi/{upload_name}/json"
           try:
-              urllib.request.urlopen("https://pypi.org/pypi/datainfra/json", timeout=15)
-              print("project exists; trusted publisher should already be configured")
+              urllib.request.urlopen(url, timeout=15)
+              print("project exists; a trusted publisher should already be configured")
           except urllib.error.HTTPError as error:
               if error.code == 404:
                   print(
-                      "::warning::datainfra 在 PyPI 上还不存在。首次发布需要先添加 pending "
-                      "publisher（https://pypi.org/manage/account/publishing/）：项目名 "
-                      "datainfra、workflow publish.yml、environment pypi。"
+                      f"::warning::PyPI 上还没有 {upload_name!r} 的发布文件。首次发布前确认 "
+                      f"publisher 的「PyPI Project Name」正好是 {upload_name!r}；"
+                      "名字不一致时，publisher 配了也会被拒。"
                   )
               else:
                   print(f"::warning::preflight 查询返回 HTTP {error.code}，忽略")
