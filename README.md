@@ -3,12 +3,14 @@
 同一个接口，接所有数据源。传输、鉴权、分页、编解码、限流、重试全部收进管道，新增数据源只新增文件。
 
 ```python
-from datainfra.export import to_frame
 from datainfra.sources import CsvFileSource
 
 source = CsvFileSource("examples/data")
 batch = source.fetch("file.bars")  # → 带 schema 与出处的行集
-frame = to_frame(batch)  # 需要 pandas 时再装上
+
+frame = batch.to_dataframe()  # 需要 pandas 时再装上
+rows = batch.to_records()  # 零依赖：列名 → 值的映射
+text = batch.to_json()  # 或 to_jsonl()：一行一个对象
 ```
 
 ## 装什么
@@ -31,7 +33,7 @@ Python 要求 `>=3.12`。
 | 调 REST API | 一份 `DatasetSpec` + 字段映射 | 路径模板、`Link` 翻页、状态码分类 |
 | 带 OAuth2 的行情 API | 一个 `AuthManager` | 取令牌、缓存、临期刷新、401 续期一次 |
 | 写回数据库 / 接口 | 一个 `WriteSpec` | 切批、编码、发送、回执、幂等判断 |
-| 交给 pandas 或 Agent | 一个 `to_frame` / `tool_specs` | 类型转换、JSON Schema 描述 |
+| 交给 pandas 或 Agent | 一个 `batch.to_dataframe()` / `tool_specs` | 类型转换、JSON Schema 描述 |
 
 ## 四件事是一等公民
 
@@ -42,7 +44,7 @@ Python 要求 `>=3.12`。
 
 ## 例子
 
-`examples/` 里有六个可直接运行的脚本，从「读一个 CSV」到「接一家新 API」：
+`examples/` 里有七个可直接运行的脚本，从「读一个 CSV」到「接一家新 API」：
 
 ```bash
 python examples/01_csv_quickstart.py      # 离线
@@ -56,8 +58,8 @@ python examples/06_catalog_and_cli.py     # 离线，目录 / MCP / CLI
 命令行复用同一个注册表：
 
 ```bash
-python -m datainfra --module my_project.registry catalog
-python -m datainfra --module my_project.registry fetch \
+datainfra --module my_project.registry catalog      # 或 python -m datainfra ...
+datainfra --module my_project.registry fetch \
     --source files --dataset file.bars --format jsonl
 ```
 

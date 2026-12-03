@@ -4,6 +4,50 @@
 
 > 一条记录 = 一次合并的变更。倒序排列，最新在最上。六项必填：变更、为什么、影响面、验证、文档、遗留。
 
+## 2026-12-02 · chore: 覆盖率门禁、pre-commit 与复审结论文档化
+
+- **变更**：`pyproject.toml` 增 `[tool.coverage.run]`（分支覆盖）与 `[tool.coverage.report]`
+  （`fail_under = 85`），`pytest` 的 `addopts` 默认带 `--cov`（后续改为显式 `--cov`：
+  定向跑单个测试文件不该因全局覆盖率失败）；新增
+  `tests/unit/test_http_guards.py`（14 例）；执行 `pre-commit install` 并跑通全部钩子；
+  新增 `docs/notes/security.md`（安全基线 + 4 条已接受风险），`review-0.7.md` 的 §3 收薄为指针；
+  `tech-debt.md` 关闭 #16 / #17，新增 #40（`kernel/source.py` 拆分）、#41（源装配重复）；测试 262 → 276。
+- **为什么**：发布前把两道「靠自觉」的门变成「靠配置」的门。核对安全护栏时发现 `http.py`
+  覆盖率只有 66%——护栏写了但没有任何测试，等于没接线；补测后升到 84%，控制与断言从此绑定。
+- **影响面**：`pytest` 单跑一次的时间从 6s 涨到 11s（覆盖率插桩）；覆盖率低于 85% 的提交会被拦；
+  pre-commit 钩子改变本地提交流程（首次会下载 ruff 钩子环境）。
+- **验证**：`check_imports` 60 模块 0 违规 ｜ `check_composition` 15 机制 20 见证 0 违规 ｜
+  `check_style` 0/0 ｜ ruff 通过 ｜ mypy strict 73 文件 ｜ `pytest -q` 276 passed / 87.98% ｜
+  阈值下降时退出码 1（实测 `--cov-fail-under=95`）｜ `pre-commit run --all-files` 四钩子全过 ｜
+  `build` + `twine check` 通过。
+- **文档**：`docs/README.md` 已知限制里的两条失效说明换成事实；`docs/notes/security.md` 新建；
+  `review-0.7.md` 待决项加台账编号、收尾表改为已完成；`CHANGELOG` 0.7.0 增补。
+- **遗留**：CI 多版本矩阵要等下次 push 才真正跑；危险调用扫描仍靠 grep（未进 CI）。
+
+## 2026-12-02 · feat: 批次转换方法、门面补漏与发布前复审
+
+- **变更**：`RecordBatch` 增 `to_records` / `to_dataframe` / `to_json` / `to_jsonl`，
+  实现走 `contract/records.py` 的转换器登记表（`register_exporter`、`convert_batch`），
+  由 `export/__init__.py` 在导入时登记、由包门面导入出口层完成接线；新增
+  `export.to_json`；`ExportError` 补进 `contract` 与顶层 `__all__`（46 → 47）；
+  `CsvTransport` 增 `formula_guard`（默认关）；`HttpTransport` 遇到 token 游标直接拒绝；
+  `Secret` 错误消息补字；四个示例改用批次方法；测试 258 → 262。
+- **为什么**：三件事。① 用户明确要求少一次 import；但契约不能反向依赖 pandas 一侧，
+  所以用登记表把「槽位」与「实现」分开，保持单向依赖。② 发布前复审发现 `ExportError`
+  根本不在门面里——公开方法抛一个拿不到的类型。③ `Cursor.token` 声明了第三种游标，
+  却没有任何内置传输消费它，静默忽略会让翻页重复取第一页。
+- **影响面**：`import datainfra` 现在会导入 `datainfra.export`（仍不导入 pandas，已验证）；
+  `contract.__all__` 增 `register_exporter`；`CsvTransport` 构造器增关键字参数（向后兼容）；
+  `HttpTransport` 对 token 游标从「忽略」变为「拒绝」，属于行为收紧。
+- **验证**：`check_imports` 60 模块 0 违规 ｜ `check_composition` 15 机制 20 见证 0 违规 ｜
+  `check_style` 0/0 ｜ ruff 通过 ｜ mypy strict 73 文件 ｜ `pytest -q` 262 passed ｜
+  `build` + `twine check` 通过 ｜ 七个示例全部实跑。
+- **文档**：`architecture.md` 导出数与决策表（登记表这一条）；`README.md` 与 `docs/README.md`
+  用法、已知限制、最近变更；`tech-debt.md` 增至 39 项（token 游标、登记表覆盖）；
+  `CHANGELOG` 0.7.0 增补。
+- **遗留**：`Cursor.token` 仍无内置消费者（#38）；登记表是全局可变状态（#39）；
+  `kernel/source.py` 783 行承载读、写、调度三条路径，拆分方案见复审结论。
+
 ## 2026-12-02 · feat: CSV 双向管道、PageLimitError 与新源模板
 
 - **变更**：新增 `transport/csv.py`（`CsvTransport`：读原文，写 `append` / `replace`，

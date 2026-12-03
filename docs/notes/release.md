@@ -1,0 +1,80 @@
+# 发布流程
+
+> 状态：生效｜最后核对：2026-12-03｜适用版本：0.7.x
+
+发布是**打标签**触发的，不是手动上传。整个链路上没有长期令牌：认证靠 PyPI 的
+Trusted Publishing（OIDC），仓库里因此没有任何可以被泄漏的发布凭据。
+
+## 1. 一次性配置（只做一次）
+
+在 PyPI 与 TestPyPI 各配一次 Trusted Publisher（`Account settings → Publishing`）：
+
+| 字段 | PyPI | TestPyPI |
+| --- | --- | --- |
+| Owner | `AbigailWilliams1692` | 同左 |
+| Repository | `data_infrastructure` | 同左 |
+| Workflow name | `publish.yml` | 同左 |
+| Environment | `pypi` | `testpypi` |
+
+`environment` 名字必须与 `.github/workflows/publish.yml` 里的完全一致，否则 OIDC 换不到令牌。
+建议给 `pypi` 环境加 required reviewers——发布就会变成一次需要人工批准的作业。
+
+## 2. 每次发布
+
+```bash
+# 1) 版本只改一处
+#    src/datainfra/_version.py  →  __version__ = "0.8.0"
+
+# 2) CHANGELOG 加小节，日期写当天
+#    ## [0.8.0] - 2026-12-10
+
+# 3) 本地把八道门跑一遍（见 docs/README.md）
+pytest -q            # 覆盖率低于 85% 会失败
+
+# 4) 提交并推送
+git push origin main
+
+# 5) 打标签推上去，发布开始
+git tag v0.8.0
+git push origin v0.8.0
+```
+
+标签推上去之后，`guard` 作业会先做三项一致性检查，任一不过直接停：
+
+| 检查 | 不过时的报错 |
+| --- | --- |
+| 标签版本 == `_version.py` | `标签 v0.8.0 与 _version.py 的 0.8.0 不一致` |
+| CHANGELOG 有该版本小节 | `CHANGELOG.md 缺少 0.8.0 的小节` |
+| 该小节已标日期 | `仍标着「未发布」，改成发布日期再发` |
+
+## 3. 先演练，再发正式
+
+`Publish` 也支持手动触发：`Actions → Publish → Run workflow → target: testpypi`。
+
+演练用 `skip-existing: true`，同一个版本可以反复试；正式索引不允许覆盖——
+同版本重发说明版本号该往上走了。
+
+```bash
+pip install -i https://test.pypi.org/simple/ datainfra
+```
+
+## 4. 发布后自检
+
+```bash
+pip install datainfra==0.8.0
+python -c "import datainfra; print(datainfra.__version__)"
+datainfra --help            # 命令行入口来自 [project.scripts]
+```
+
+确认三件事：版本号对得上、`datainfra` 这个命令存在、`pip show datainfra` 的
+Requires 是空的（核心零第三方依赖）。
+
+## 5. 失败怎么回滚
+
+PyPI **不能删除已发布的版本**（只能 yank）。因此：
+
+- 元数据写错、装不上 → 修好后**发下一个补丁版本**，不要试图覆盖；
+- 确实有严重问题 → `yank` 该版本（`pip install` 默认不会再选它），
+  同时把修复发成新的补丁版本；
+- 标签打错了（版本号拼错）→ 删标签重打：`git tag -d v0.8.0 && git push --delete origin v0.8.0`，
+  但只在**尚未发布成功**时这么做。

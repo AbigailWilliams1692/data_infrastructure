@@ -47,6 +47,7 @@ flowchart LR
 | 三个样本源（SQLite / REST / RSS） | ✅ 可用 | `datainfra.sources` |
 | 文件传输（CSV / 文本） | ✅ 可用 | `datainfra.transport` |
 | CSV 写回（追加 / 整体替换） | ✅ 可用 | `CsvTransport`、`file.bars` |
+| 批次自带转换方法 | ✅ 可用 | `batch.to_records()` / `to_dataframe()` / `to_json()` / `to_jsonl()` |
 | 写回 `write()` 与回执信封 | ✅ 可用 | `Source.write`、`WriteReceipt` |
 | 第三方 SDK 适配与能力声明 | ✅ 可用 | `SdkTransport`、`TransportCapabilities` |
 | 策略：重试 / 限流 / 鉴权 | ✅ 可用 | `datainfra.policy` |
@@ -72,7 +73,8 @@ flowchart LR
 .venv/Scripts/python .workbuddy/skills/python-dev-standard/scripts/check_style.py src tests scripts
 .venv/Scripts/ruff format --check . && .venv/Scripts/ruff check .
 .venv/Scripts/mypy
-.venv/Scripts/python -m pytest -q                       # 当前 229 例
+.venv/Scripts/python -m pytest -q --cov                  # 281 例；覆盖率阈值 85% 由配置提供
+                                                          # 定向调试可去掉 --cov，只跑单个文件
 ```
 
 构建与装机（库独有，装不上等于没发布）：
@@ -110,10 +112,13 @@ flowchart LR
 | [`architecture.md`](architecture.md) | 分层实现边界、调用结构、逐模块清单 | 决定代码放哪个模块 |
 | [`notes/design-v1.md`](notes/design-v1.md) | 六根轴、六条不变量、P0–P5 计划 | 改设计之前 |
 | [`notes/adding-a-source.md`](notes/adding-a-source.md) | 新源放哪、拆几个文件、如何离线验证 | 接新供应商之前 |
+| [`notes/review-0.7.md`](notes/review-0.7.md) | 发布前复审：已修 3 项、待决 4 项、安全复核 | 发布前 / 想知道为什么这么改 |
+| [`notes/security.md`](notes/security.md) | 安全基线：控制清单 + 已接受风险 + 不做的事 | 改传输、鉴权、文件路径之前 |
+| [`notes/release.md`](notes/release.md) | 发布流程：Trusted Publishing 配置、标签、演练、回滚 | 每次发版之前 |
 | [`notes/legacy-review.md`](notes/legacy-review.md) | 前身库 15 条失效与证据 | 想「照着旧库抄一下」之前 |
 | [`notes/source-coverage.md`](notes/source-coverage.md) | 约 40 个源类别折算为约 10 个机制实现 | 想新增一个源之前 |
 | [`adr/`](adr/) | 0001–0013，每篇含被否决方案 | 想推翻某个选择时 |
-| [`tech-debt.md`](tech-debt.md) | 37 项欠账 + 13 项刻意取舍 | 想「顺手改一下」之前 |
+| [`tech-debt.md`](tech-debt.md) | 41 项欠账 + 13 项刻意取舍 | 想「顺手改一下」之前 |
 | [`dev-log.md`](dev-log.md) | 变更记录（六字段） | 动同一区域之前 |
 | [`../CHANGELOG.md`](../CHANGELOG.md) | 面向使用者的变更 | 任何影响公共 API 的改动 |
 
@@ -121,6 +126,7 @@ flowchart LR
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-12-02 | 批次转换方法、`ExportError` 补进门面、CSV 公式防护、token 游标护栏，262 例 |
 | 2026-12-02 | CSV 双向管道、`PageLimitError`、JSON 字段映射、供应商新源模板，251 例 |
 | 2026-12-02 | P4：出口（pandas/JSONL/MCP）、注册表、CLI、文件传输、六个示例，229 例 |
 | 2026-12-02 | P2b：写回管道与回执、SDK 适配、编码器层，18 见证 |
@@ -138,11 +144,13 @@ flowchart LR
 - **只有一种配额算法**：令牌桶覆盖 req/min 与日配额，滑动窗口、并发信号量、credits 计费未做（tech-debt #26）。
 - **写回只支持部分组合**：SQL 传输只支持追加（方言化的 upsert 未做，#29）；HTTP 与内存传输支持全部四种模式。
 - **没有增量水位**：`kind` 已声明，但「接着上次往后拉」的逻辑尚未实现，跨区间取数只能靠参数。
+- **CSV 公式防护默认关闭**：`CsvTransport(formula_guard=True)` 才会给 `= + - @` 开头的字符串加前缀；默认不改字节，因为机器往返优先。
 - **CSV 写入只有两种模式**：追加与整体替换；`upsert` / `insert_only` 在文件上没有可表达的含义，会报 `CapabilityError`。
+- **token 游标要自己包一层**：`HttpTransport` 只消费 `next_url`；遇到 `Cursor(token=...)` 直接报错，而不是静默重复第一页（#38）。
 - **纯文本传输仍只读**：`FileTransport` 不定义写入语义，写文件要么走 `CsvTransport`，要么走导出层（JSONL）。
 - **Parquet / Excel 未做**：两者都需要第三方驱动，按 extras 增加（#30）。
 - **回执不解析服务端响应**：`WriteReceipt.payload` 原样保留，HTTP 下是文本，需要调用方自己 `json.loads`。
 - **pandas 未纳入类型检查**：`datainfra[pandas]` 装的是无 stub 版本，用 `# type: ignore[import-untyped]` 豁免。
 - **相对 Link 地址不支持**：`transport/http.py` 只认绝对 URL 的 `Link` 头（tech-debt #21）。
-- 无覆盖率阈值，`pytest-cov` 已装但未设 `--cov-fail-under`。
-- `pre-commit` 未安装 hooks；本地提交前需先跑一遍上面的六道门。
+- **覆盖率阈值 85%（分支）**：门禁命令是 `pytest -q --cov`，当前 88%；不带 `--cov` 时只跑测试，方便定向调试。
+- **pre-commit 已安装**：四个钩子（ruff / ruff-format / 两道自制门禁），`pre-commit run --all-files` 已验证通过。

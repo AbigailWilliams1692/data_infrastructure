@@ -128,7 +128,7 @@ sequenceDiagram
 
 传输、解码器、编码器与具体源没有进 `__all__`：它们通过 `datainfra.transport`、`datainfra.reader`、
 `datainfra.encoder`、`datainfra.sources` 引入，是"写源时才需要"的东西，不占用顶层契约。
-P4 结束时顶层导出 46 项：P2 加了三个源与五份实现、P3 加了七个策略模块、P4 加了写回七件套
+P4 结束时顶层导出 47 项：P2 加了三个源与五份实现、P3 加了七个策略模块、P4 加了写回七件套
 （`WriteMode`、`WriteSpec`、`WriteReceipt`、`Encoder`、`CapabilityError`、`WriteError`、`PartialWriteError`），
 其余能力都留在子包里——这是 ADR-0006「目录是一等产物、字符串只活在门面」的直接结果。
 
@@ -163,12 +163,13 @@ P4 结束时顶层导出 46 项：P2 加了三个源与五份实现、P3 加了�
 | 三次法则判定抽象失败 | 同时治提前抽象与永不抽象 | 需台账纪律 | ADR-0010 |
 | 端口定义在 `contract/` | 内核不能 import L2，否则矩阵失效 | `contract/` 里出现协议代码 | ADR-0001 |
 | 游标驱动动态计划 | Link 分页的下一页地址只出现在上一页响应里 | 计划不再是纯静态列表 | ADR-0013 |
+| 转换方法走登记表，不反向依赖出口 | `RecordBatch.to_dataframe()` 是 ergonomics，pandas 仍是 extras；契约只留槽位，出口层导入时登记，依赖方向因此仍是单向 | 多一层间接；查找失败要到调用时才报 | ADR-0001 |
 
 ## 7. 稳定性边界
 
 | 属于公共契约 | 属于实现细节 |
 | --- | --- |
-| `__all__` 列出的 46 个名字 | 任何以 `_` 开头的成员 |
+| `__all__` 列出的 47 个名字 | 任何以 `_` 开头的成员 |
 | 错误类型、继承关系与 `stage` 取值 | 异常消息的具体措辞 |
 | `to_dict()` 与 `as_dict()` 的键集合 | 键的插入顺序 |
 | `Source` 的五个方法签名 | `_execute` / `_iter_batches` 的实现 |

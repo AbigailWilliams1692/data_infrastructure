@@ -24,8 +24,8 @@
 | 13 | `policy/engine/rate_limit.py` | 限流只在**进程内**生效。多进程或多容器共用同一 API key 时，各进程各自计算配额，实际会超发 | 同一 key 被两个以上进程使用 | 引入共享配额后端（Redis），把限流器做成可注入实现；属注入口扩展，不改轴 |
 | 14 | `tests/shadow/` | 影子签名器只验证 `schemes` 接口宽度，不做真实签名，**不可用于生产** | 真正接入 SigV4 类源（对象存储） | 用真实实现替换，影子实现保留为接口回归用例 |
 | 15 | `scripts/check_imports.py` | 从静态 import 检查升级为变更形状检查（新增文件数 / 内核行数 / 是否碰 `_execute`），本身约 +60 行且需自测 | 第一次因脚本误判阻塞合并 | 拆成两段：import 方向检查与 diff 归类，各自独立测试、独立退出码 |
-| 16 | `pyproject.toml` | `pytest-cov` 已装但未设 `--cov-fail-under`，覆盖率下降不会被 CI 拦住 | 代码量增长到测试开始滞后 | 先设一个略低于当前值的阈值，只许升不许降 |
-| 17 | `.pre-commit-config.yaml` | 配置已写但未 `pre-commit install`，本地提交不会触发任何钩子 | 第一次有人跳过门禁直接提交 | 在 `docs/README.md` 开发命令里加安装步骤，并依赖 CI 兜底 |
+| ~~16~~ | `pyproject.toml` | ~~覆盖率阈值缺失~~ **已关闭**：`[tool.coverage.report] fail_under = 85`，分支覆盖率随 `pytest` 一起跑 | — | — |
+| ~~17~~ | `.pre-commit-config.yaml` | ~~钩子未安装~~ **已关闭**：`pre-commit install` 已执行，`run --all-files` 四个钩子全部通过 | — | — |
 | 18 | `kernel/source.py::write`（P2b） | 不做跨批事务：SQL 单批内可用事务，REST 写入按请求各自生效，部分失败只能靠回执交代 | 使用者要求「要么全成要么全不成」 | 引入 `transactional` 能力声明，由传输实现两阶段提交；跨服务原子性仍不做 |
 | 19 | `transport/sdk.py`（P2b） | 迭代器式 SDK 一个实例只能持有一个打开中的迭代器，且非线程安全 | 需要并发消费同一 SDK 实例 | 每线程一个适配器实例，或改要求 SDK 提供显式分页接口 |
 | 20 | `contract/ports.py::TransportCapabilities`（P2b） | `owns_retry=True` 时 `physical_requests` 只是下界，SDK 内部重试次数不可见 | 需要精确的配额核算 | 要求 SDK 暴露调用计数回调；否则接受下界并在 `provenance` 里标注 |
@@ -46,6 +46,10 @@
 | 35 | `transport/csv.py` | 并发写不安全：`capabilities.thread_safe=False`，多线程或多进程同时追加没有锁，表头判断也可能撞车 | 两个任务同时往同一个落地文件写 | 提供「先写临时文件再合并」的批量入口，或让调用方按文件分片 |
 | 36 | `transport/csv.py` | 追加时用「文件非空即认为已有表头」的启发式；若已有文件的列顺序与声明不同，会写出错位的表 | 复用别人手工维护的 CSV | 写前读一次表头做比对，不一致时报错而不是追加 |
 | 37 | `__main__.py` | `max_steps`、`field_map` 这类源级配置无法从命令行覆盖 | 需要临时放宽页数上限 | 增加 `--option key=value`，按源工厂的签名注入 |
+| 38 | `contract/query.py`、`server` 侧 | `Cursor.token` 没有内置传输消费：正文游标必须由调用方包一层传输翻译成查询参数。`HttpTransport` 现在直接拒绝，避免静默重复第一页 | 接入第 2 家「正文游标」供应商 | 让数据集声明游标参数名，由 `HttpTransport` 自己映射；届时 token 成为一等能力 |
+| 39 | `contract/records.py` | 转换器登记表是全局可变状态：后登记的会覆盖先登记的，没有卸载与命名冲突检测 | 两个库都想登记 `dataframe` | 登记时检测重复并报错，或改成 (name, source) 二元键 |
+| 40 | `kernel/source.py` | 783 行、22 个方法，同时承载读调度、写管道与观测聚合。风险不在行数而在改动半径：`_execute` 禁止覆写，写路径只能与读路径共用私有状态 | 下一次写路径变更（如 `#29` upsert 方言化），或再加第三条管道（同步 / CDC） | 抽 `kernel/write.py::WritePipeline`，`Source.write` 退化为 5 行委托；代价是跨文件传 6 个私有依赖，收益不足前不拆 |
+| 41 | `sources/*.py` | 四个源的构造器各自重复装配规则（`owns_transport` / `policies` / `encoder` 组合，10–16 行），「谁拥有传输」没有单点表达 | 写第五个源时仍要抄一遍，或装配规则变复杂 | 加 `kernel/assembly.py::assemble()` 或 `Wiring` dataclass；按 ADR-0010，第五个源出现时再判断差异是否真的可抽象 |
 
 ## 2. 不属于欠账的取舍
 
