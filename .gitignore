@@ -225,3 +225,6 @@ __marimo__/
 # WorkBuddy 本地状态（技能目录是 submodule，不忽略）
 .workbuddy/memory/
 .workbuddy/projects/
+
+# CI 排障日志：本地留档即可，不进版本库
+docs/cicd/

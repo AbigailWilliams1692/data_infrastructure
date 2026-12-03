@@ -131,6 +131,8 @@ def test_to_frame_builds_a_dataframe() -> None:
     """
     Verify a batch becomes a typed frame with declared columns.
     """
+    # pandas 是可选依赖：没装 extras 时这条用例跳过，而不是让整棵树变红
+    pytest.importorskip("pandas")
     # 分析代码最常走这一步，列名必须与声明一致
     frame = to_frame(_batch())
 
@@ -144,6 +146,8 @@ def test_frames_concatenate_pages(tmp_path: Path) -> None:
 
     :param tmp_path: Temporary directory.
     """
+    # pandas 是可选依赖：没装 extras 时这条用例跳过，而不是让整棵树变红
+    pytest.importorskip("pandas")
     # 流式取数一次一页，分析通常要整段
     combined = frames([_batch(), _batch()])
 
@@ -154,6 +158,8 @@ def test_frames_of_nothing_is_an_empty_frame() -> None:
     """
     Verify no pages yields an empty frame instead of an error.
     """
+    # pandas 是可选依赖：没装 extras 时这条用例跳过，而不是让整棵树变红
+    pytest.importorskip("pandas")
     # 休市日返回空批次是正常结果，不是错误
     assert len(frames([])) == 0
 

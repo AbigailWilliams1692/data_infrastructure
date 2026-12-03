@@ -89,6 +89,8 @@ def test_frame_keeps_numeric_columns_numeric(csv_root: Path) -> None:
 
     :param csv_root: Directory holding the sample CSV.
     """
+    # pandas 是可选依赖：没装 extras 时这条用例跳过，而不是让整棵树变红
+    pytest.importorskip("pandas")
     # 类型在解码时已转换，pandas 因此能推断出数值列
     batch = CsvFileSource(csv_root).fetch("file.bars")
 
@@ -105,6 +107,8 @@ def test_frames_concatenate_streamed_pages(csv_root: Path) -> None:
 
     :param csv_root: Directory holding the sample CSV.
     """
+    # pandas 是可选依赖：没装 extras 时这条用例跳过，而不是让整棵树变红
+    pytest.importorskip("pandas")
     # 真实场景里一次取数往往多页，拼接是最常见的收尾动作
     source = CsvFileSource(csv_root)
 

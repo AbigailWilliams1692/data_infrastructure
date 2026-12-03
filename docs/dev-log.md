@@ -4,6 +4,25 @@
 
 > 一条记录 = 一次合并的变更。倒序排列，最新在最上。六项必填：变更、为什么、影响面、验证、文档、遗留。
 
+## 2026-12-03 · fix: CI 缺 pandas 依赖，测试改为缺 extras 时跳过
+
+- **变更**：`.github/workflows/ci.yaml` 的测试作业改为 `pip install -e ".[dev,pandas]"`；
+  `test_export.py`（3 例）、`test_file_pipeline.py`（2 例）、`test_batch_methods.py`（1 例）
+  在开头 `pytest.importorskip("pandas")`；`tests/contract/support.py` 持有并显式关闭
+  sqlite 连接与临时目录，消掉 8 条 `ResourceWarning`。
+- **为什么**：首次流水线红在 6 个用例，全部 `ExportError: pandas is required`。
+  根因是 CI 只装 `.[dev]`，而我在本地调试时手动 `pip install pandas`——**本地环境里
+  有一个仓库从未声明的依赖，于是本地永远绿、CI 永远红**。这类"我这里能跑"靠读代码
+  是发现不了的，只能靠把依赖写进配置。
+- **影响面**：CI 测试作业多装一个 extra（约 12MB）；只装 `.[dev]` 的开发者会看到
+  6 skipped 而不是 6 failed；`docs/README.md` 的开发命令与 README / examples 对齐为
+  `.[dev,pandas]`（此前三处不一致，正是这次事故的温床）。
+- **验证**：用干净 venv 只装 `pytest pytest-cov`（无 pandas）复现 CI：275 passed / 6 skipped；
+  装 `.[dev,pandas]` 后 281 passed / 88.93%；`pytest -W error::ResourceWarning` 零告警；
+  八项门禁全绿。
+- **文档**：`docs/README.md` 安装命令与注释；本条记录。CI 日志留在 `docs/cicd/`（已进 .gitignore）。
+- **遗留**：三方依赖的供应链仍未锁定（无哈希、无 SBOM），见 `docs/notes/security.md` §4。
+
 ## 2026-12-02 · chore: 覆盖率门禁、pre-commit 与复审结论文档化
 
 - **变更**：`pyproject.toml` 增 `[tool.coverage.run]`（分支覆盖）与 `[tool.coverage.report]`

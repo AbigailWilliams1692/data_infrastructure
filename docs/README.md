@@ -62,7 +62,7 @@ flowchart LR
 
 ```bash
 "C:/Python314/python.exe" -m venv .venv
-.venv/Scripts/python -m pip install -e ".[dev]"
+.venv/Scripts/python -m pip install -e ".[dev,pandas]"   # 缺 pandas 时 6 个用例会跳过
 ```
 
 六道门，任何一条非 0 不得交付：

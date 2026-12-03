@@ -14,6 +14,7 @@
 # Standard Libraries
 from __future__ import annotations
 
+import atexit
 import json
 import sqlite3
 import tempfile
@@ -144,6 +145,41 @@ SNAPSHOT_SPEC: DatasetSpec = DatasetSpec(
 
 # 见证用到的临时目录：持有引用直到进程结束，避免被回收时删掉
 _SCRATCH: list[tempfile.TemporaryDirectory[str]] = []
+
+# 见证与契约用例创建的连接：必须持有引用直到进程结束，
+# 否则会被提前 GC，Python 3.13+ 会为「未关闭的数据库」发 ResourceWarning
+_OPEN_CONNECTIONS: list[sqlite3.Connection] = []
+
+
+def close_connections() -> None:
+    """
+    Close every connection this module handed out.
+
+    Registered with :mod:`atexit`: a test run should not end with open handles,
+    and holding the references keeps them out of the garbage collector's way
+    while the tests are still using them.
+    """
+    # 关闭后清空，重复调用安全
+    while _OPEN_CONNECTIONS:
+        _OPEN_CONNECTIONS.pop().close()
+
+
+def cleanup() -> None:
+    """
+    Close connections and remove scratch directories.
+
+    Registered with :mod:`atexit` and run before interpreter finalisation: doing
+    it later would leave ``TemporaryDirectory.__del__`` to complain while the
+    process is already shutting down, which turns into a warning nobody can act
+    on.
+    """
+    # 先吞连接再删目录：文件句柄还在时删目录在 Windows 上会失败
+    close_connections()
+    while _SCRATCH:
+        _SCRATCH.pop().cleanup()
+
+
+atexit.register(cleanup)
 
 
 ################################################################################
@@ -282,6 +318,7 @@ def chinook_connection(rows: int = 3) -> sqlite3.Connection:
     """
     # 内存库没有文件生命周期，连接关闭即消失
     connection = sqlite3.connect(":memory:")
+    _OPEN_CONNECTIONS.append(connection)
     connection.execute(
         "CREATE TABLE Track (TrackId INTEGER, Name TEXT, AlbumId INTEGER, "
         "UnitPrice REAL)"

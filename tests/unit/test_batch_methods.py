@@ -85,6 +85,8 @@ def test_to_dataframe_matches_the_function() -> None:
     """
     Verify the method produces the same frame as ``to_frame``.
     """
+    # pandas 是可选依赖：没装 extras 时这条用例跳过，而不是让整棵树变红
+    pytest.importorskip("pandas")
     # 列顺序与 dtype 都由同一条路径决定
     batch = _batch()
 
