@@ -7,14 +7,24 @@ Trusted Publishing（OIDC），仓库里因此没有任何可以被泄漏的发�
 
 ## 1. 一次性配置（只做一次）
 
-在 PyPI 与 TestPyPI 各配一次 Trusted Publisher（`Account settings → Publishing`）：
+**第一次发布要用「pending publisher」，不是「trusted publisher」。** 项目还不存在时，PyPI 上没有
+项目设置页可以配 publisher——这正是 0.7.0 踩过的坑：标签推上去、guard 与 build 都过了，
+到了上传那一步才抛一个难读的 OIDC 错误，而 404 说明项目还没被创建。
+
+| 场景 | 去哪配 | 叫什么 |
+| --- | --- | --- |
+| 项目**尚不存在**（首发） | <https://pypi.org/manage/account/publishing/> | Pending publisher |
+| 项目已存在 | 项目页 → Settings → Publishing | Trusted publisher |
+
+两处填的字段完全一致：
 
 | 字段 | PyPI | TestPyPI |
 | --- | --- | --- |
+| PyPI Project Name | `datainfra` | `datainfra` |
 | Owner | `AbigailWilliams1692` | 同左 |
-| Repository | `data_infrastructure` | 同左 |
+| Repository name | `data_infrastructure` | 同左 |
 | Workflow name | `publish.yml` | 同左 |
-| Environment | `pypi` | `testpypi` |
+| Environment name | `pypi` | `testpypi` |
 
 `environment` 名字必须与 `.github/workflows/publish.yml` 里的完全一致，否则 OIDC 换不到令牌。
 建议给 `pypi` 环境加 required reviewers——发布就会变成一次需要人工批准的作业。
@@ -68,6 +78,16 @@ datainfra --help            # 命令行入口来自 [project.scripts]
 
 确认三件事：版本号对得上、`datainfra` 这个命令存在、`pip show datainfra` 的
 Requires 是空的（核心零第三方依赖）。
+
+## 4.5 标签已推、但发布失败
+
+标签不用删，也不用重打——上传没成功时 PyPI 上什么都没发生。修好配置（九成是 publisher 没配或
+environment 名字写错）之后：
+
+- Actions → 选中那次 `Publish` 运行 → **Re-run failed jobs**；
+- 注意重跑用的是**标签处的 workflow 文件**，不是 `main` 上最新的那份。
+
+如果失败发生在 guard 或 build，说明是代码或元数据问题，那就得改代码、发新版本，别重跑。
 
 ## 5. 失败怎么回滚
 

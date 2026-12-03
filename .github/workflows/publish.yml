@@ -136,6 +136,28 @@ jobs:
           name: dist
           path: dist/
 
+      - name: Preflight - 首次发布要先有 pending publisher
+        # 包名尚未占用时，"Trusted Publisher" 无处可配——必须先在 PyPI 建 pending publisher。
+        # 否则下面那步只会抛一个难读的 OIDC 错误；这里留一句人话在日志里。
+        run: |
+          python - <<'PY'
+          import urllib.error
+          import urllib.request
+
+          try:
+              urllib.request.urlopen("https://pypi.org/pypi/datainfra/json", timeout=15)
+              print("project exists; trusted publisher should already be configured")
+          except urllib.error.HTTPError as error:
+              if error.code == 404:
+                  print(
+                      "::warning::datainfra 在 PyPI 上还不存在。首次发布需要先添加 pending "
+                      "publisher（https://pypi.org/manage/account/publishing/）：项目名 "
+                      "datainfra、workflow publish.yml、environment pypi。"
+                  )
+              else:
+                  print(f"::warning::preflight 查询返回 HTTP {error.code}，忽略")
+          PY
+
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           # 正式索引不允许覆盖：同版本重发说明版本号该往上走了

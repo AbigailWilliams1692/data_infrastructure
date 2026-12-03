@@ -4,6 +4,22 @@
 
 > 一条记录 = 一次合并的变更。倒序排列，最新在最上。六项必填：变更、为什么、影响面、验证、文档、遗留。
 
+## 2026-12-03 · chore(release): 首次发布卡在 pending publisher，补预检与文档
+
+- **变更**：`publish.yml` 的 PyPI 作业加一步非阻断预检——项目在 PyPI 上返回 404 时，往日志里
+  打一条人话（该去 `pypi.org/manage/account/publishing/` 配 pending publisher）；
+  `docs/notes/release.md` 区分「pending publisher（首发）」与「trusted publisher（已存在项目）」，
+  并补「标签已推但发布失败」的恢复步骤（重跑失败作业，不重打标签）。
+- **为什么**：0.7.0 打标签后 guard 与 build 都成功，上传那一步失败，而日志里只有一段难读的
+  OIDC 错误。根因是包名尚未被占用时**没有项目设置页**可配 trusted publisher——必须先建
+  pending publisher。这类"第一次才遇到"的坑，只有写进文档 + 让日志自己说话，才不会在 0.8.0 重演。
+- **影响面**：预检只读一个公开 URL，不阻断发布（失败也继续）；重跑失败作业用的仍是标签处的
+  workflow 文件，因此本次预检对 0.7.0 那次重跑不可见，只对后续标签生效。
+- **验证**：两个工作流 YAML 解析通过；`git ls-remote --tags` 确认 `v0.7.0` 在位；
+  PyPI 与 TestPyPI 均返回 404，确认未发生任何上传，版本号未被占用。
+- **文档**：`docs/notes/release.md` §1 与新增 §4.5。
+- **遗留**：PyPI 侧的 pending publisher 只能由仓库所有者配置，无法通过代码完成。
+
 ## 2026-12-03 · chore(ci): 升级 Node 24 action、拉取 submodule、CI 依赖改为枚举 extras
 
 - **变更**：`ci.yaml` / `publish.yml` 的 action 升到 Node 24 版本（checkout v6、setup-python v6、
