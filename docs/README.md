@@ -1,6 +1,6 @@
 # datainfra · 交接文档入口
 
-> 状态：已上线 PyPI（0.7.2 打包就绪）｜最后核对：2026-12-16｜对应提交：v0.7.2
+> 状态：已上线 PyPI（0.8.0 发布就绪）｜最后核对：2026-12-16｜对应提交：v0.8.0
 
 ## 这个库是什么
 
@@ -12,7 +12,7 @@
 
 ## 当前状态
 
-**P0–P5 全部完成（`0.7.0`/`0.7.1` 已上线 PyPI）；当前处于 `0.7.2` 复审加固阶段（全量 P0 安全与数据缺陷已修，308 例通过，分支覆盖率 89.5%）；七个可运行示例在 `examples/`。**
+**P0–P5 全部完成；`0.8.0` 落地复审第二批升级（HTTP 声明式 offset/token 分页、读写非空校验、SQL 多方言与排序、CLI/MCP 日期边界桥接、策略与 SDK 增强，322 例通过，分支覆盖率 89.8%）；七个可运行示例在 `examples/`。**
 
 ```mermaid
 flowchart LR
@@ -54,7 +54,7 @@ flowchart LR
 | 出口：pandas / JSONL / MCP 描述 | ✅ 可用 | `datainfra.export` |
 | 注册表与命令行 | ✅ 可用 | `SourceRegistry`、`python -m datainfra` |
 | 可运行示例 | ✅ 七个 | `examples/` |
-| PyPI 发布 | ✅ 已上线（0.7.2） | `.github/workflows/publish.yml` |
+| PyPI 发布 | ✅ 已上线（0.8.0） | `.github/workflows/publish.yml` |
 
 ## 开发命令
 
@@ -73,7 +73,7 @@ flowchart LR
 .venv/Scripts/python .workbuddy/skills/python-dev-standard/scripts/check_style.py src tests scripts examples
 .venv/Scripts/ruff format --check . && .venv/Scripts/ruff check .
 .venv/Scripts/mypy
-.venv/Scripts/python -m pytest -q --cov                  # 308 例；覆盖率阈值 85% 由配置提供
+.venv/Scripts/python -m pytest -q --cov                  # 322 例；覆盖率阈值 85% 由配置提供
                                                           # 定向调试可去掉 --cov，只跑单个文件
 ```
 
@@ -132,7 +132,8 @@ CI 没装」的假绿，也让 CI 与用户 `pip install datainfra[extra]` 走�
 
 | 日期 | 变更 |
 | --- | --- |
-| 2026-12-14 | `0.7.2` 筹备（Batch 1）：修 6 项 P0（多批 REPLACE 守卫、多批幂等键派生、HTTP 先序列化再签名、查询串合并、TokenClient 协议与重定向加固、路径编码与 `next_url` 端口/降级守卫）+ 写路径 401 续期 + CSV/XML/JSON/CLI 修复 + 17 机制 24 见证 + 文档同步，308 例（89.5%） |
+| 2026-12-16 | `0.8.0`（Batch 2）：HTTP 声明式 `OffsetPaging`/`TokenPaging`（关闭 `#42/#38`）、读写 `Field.nullable=False` 强制校验、`SqlTransport` 多方言占位符与 `order_by`、`export.coerce_json_params` CLI/MCP 日期桥接、`AuthManager` 单调时钟、OAuth2 Basic、SDK 游标透传、HTTP 错误摘要、`frames()` 跨批校验，322 例（89.8%） |
+| 2026-12-14 | `0.7.2`（Batch 1）：修 6 项 P0（多批 REPLACE 守卫、多批幂等键派生、HTTP 先序列化再签名、查询串合并、TokenClient 协议与重定向加固、路径编码与 `next_url` 端口/降级守卫）+ 写路径 401 续期 + CSV/XML/JSON/CLI 修复 + 17 机制 24 见证 + 文档同步，308 例（89.5%） |
 | 2026-12-03 | `0.7.1`：offset 游标改为报错（此前静默重复第一页）、面向 Agent 的使用指南，282 例 |
 | 2026-12-02 | 批次转换方法、`ExportError` 补进门面、CSV 公式防护、token 游标护栏，262 例 |
 | 2026-12-02 | CSV 双向管道、`PageLimitError`、JSON 字段映射、供应商新源模板，251 例 |
@@ -154,11 +155,11 @@ CI 没装」的假绿，也让 CI 与用户 `pip install datainfra[extra]` 走�
 - **没有增量水位**：`kind` 已声明，但「接着上次往后拉」的逻辑尚未实现，跨区间取数只能靠参数。
 - **CSV 公式防护默认关闭**：`CsvTransport(formula_guard=True)` 才会给 `= + - @` 开头的字符串加前缀；默认不改字节，因为机器往返优先。
 - **CSV 写入只有两种模式**：追加与整体替换；`upsert` / `insert_only` 在文件上没有可表达的含义，会报 `CapabilityError`。
-- **token 游标要自己包一层**：`HttpTransport` 只消费 `next_url`；遇到 `Cursor(token=...)` 直接报错，而不是静默重复第一页（#38）。
+- **声明式分页覆盖范围**：`HttpTransport` 现支持 `Link` 头、`OffsetPaging` 与 `TokenPaging` 三种主流 HTTP 分页；更特殊的协议怪癖（如 GraphQL POST 翻页）仍可包一层传输处理。
 - **纯文本传输仍只读**：`FileTransport` 不定义写入语义，写文件要么走 `CsvTransport`，要么走导出层（JSONL）。
 - **Parquet / Excel 未做**：两者都需要第三方驱动，按 extras 增加（#30）。
 - **回执不解析服务端响应**：`WriteReceipt.payload` 原样保留，HTTP 下是文本，需要调用方自己 `json.loads`。
 - **pandas 未纳入类型检查**：`datainfra[pandas]` 装的是无 stub 版本，用 `# type: ignore[import-untyped]` 豁免。
 - **相对 Link 地址不支持**：`transport/http.py` 只认绝对 URL 的 `Link` 头（tech-debt #21）。
-- **覆盖率阈值 85%（分支）**：门禁命令是 `pytest -q --cov`，当前 89.5%；不带 `--cov` 时只跑测试，方便定向调试。
+- **覆盖率阈值 85%（分支）**：门禁命令是 `pytest -q --cov`，当前 89.8%；不带 `--cov` 时只跑测试，方便定向调试。
 - **pre-commit 已安装**：四个钩子（ruff / ruff-format / 两道自制门禁），`pre-commit run --all-files` 已验证通过。

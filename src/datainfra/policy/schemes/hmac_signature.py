@@ -4,7 +4,7 @@
 # @Description: Request signer: HMAC-SHA256 over method, path, sorted query
 #               and body digest, with a timestamp header.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 # Local Modules
 from datainfra.contract.ports import RequestView
@@ -90,11 +90,9 @@ class HmacSignature:
         :param stamp: Timestamp sent with the request.
         :return: Newline separated canonical request.
         """
-        # 查询串必须排序后再拼，否则参数顺序不同会得到不同签名
+        # 查询串保留空值并排序后重新 urlencode，消除 %26 与空值导致的规范化歧义
         parts = urlsplit(view.url)
-        query = "&".join(
-            f"{key}={value}" for key, value in sorted(parse_qsl(parts.query))
-        )
+        query = urlencode(sorted(parse_qsl(parts.query, keep_blank_values=True)))
 
         # 只对 body 取摘要：body 可能很大，签名不需要覆盖原文
         body = view.body or b""

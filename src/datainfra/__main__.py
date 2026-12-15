@@ -5,7 +5,7 @@
 #               print MCP tool descriptions, for a registry supplied by the
 #               caller's own module.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-14
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
@@ -24,7 +24,7 @@ from datainfra.catalogs.registry import SourceRegistry
 from datainfra.contract.errors import DataInfraError, ParamError
 from datainfra.export.frame import to_records
 from datainfra.export.jsonl import to_jsonl, write_jsonl
-from datainfra.export.mcp import registry_tool_specs
+from datainfra.export.mcp import coerce_json_params, registry_tool_specs
 
 ################################################################################
 # Module Constants
@@ -173,7 +173,10 @@ def _cmd_fetch(registry: SourceRegistry, args: argparse.Namespace) -> int:
         raise ParamError(f"--params must be a JSON object, got {type(params).__name__}")
 
     with registry.create(args.source) as source:
-        batch = source.fetch(args.dataset, **params)
+        # JSON 边界桥接：按声明将 ISO 日期/时间字符串转为 date/datetime 对象
+        spec = source.catalog().get(args.dataset)
+        coerced = coerce_json_params(spec, params)
+        batch = source.fetch(args.dataset, **coerced)
 
     if args.out is not None:
         write_jsonl(batch, args.out)

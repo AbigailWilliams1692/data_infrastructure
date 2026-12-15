@@ -4,7 +4,7 @@
 # @Description: Adapter that turns a third party client into a transport, so
 #               the pipeline keeps owning retries, quotas and accounting.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
@@ -96,6 +96,9 @@ class SdkTransport:
         except Exception as error:
             raise self._translate_error(error, request) from error
 
+        # 若适配器已直接返回 TransportResponse（如携带游标），原样透传以支持 SDK 分页
+        if isinstance(raw, TransportResponse):
+            return raw
         return TransportResponse(payload=raw)
 
     def close(self) -> None:

@@ -5,13 +5,14 @@
 #               backoff, retry, quota, credential resolution and the
 #               credential engine.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-14
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
 # Import Libraries
 ################################################################################
 # Standard Libraries
+import time
 from collections.abc import Mapping
 from email.message import Message
 from typing import Any
@@ -382,12 +383,19 @@ class _FakeTokenClient:
     ############################################################################
     # Core Instance Methods
     ############################################################################
-    def post_form(self, url: str, form: Mapping[str, str]) -> Mapping[str, Any]:
+    def post_form(
+        self,
+        url: str,
+        form: Mapping[str, str],
+        *,
+        headers: Mapping[str, str] | None = None,
+    ) -> Mapping[str, Any]:
         """
         Return a token without touching the network.
 
         :param url: Token endpoint URL, unused.
         :param form: Form fields, unused.
+        :param headers: Optional extra headers, unused.
         :return: Token response payload.
         """
         # 计数是唯一断言点：换了几次令牌决定配额消耗
@@ -481,3 +489,21 @@ def test_token_redirect_refuses_cross_host_and_downgrade() -> None:
             Message(),
             "http://auth.example.com:8443/token",
         )
+
+
+def test_auth_manager_defaults_to_monotonic_clock() -> None:
+    """
+    Verify token expiry uses a monotonic clock by default.
+    """
+    # 单调时钟不受 NTP 校时回拨影响，避免缓存令牌误判过期或永不过期
+    manager = AuthManager(Bearer(Secret("static")))
+
+    assert manager.clock is time.monotonic
+
+
+def test_token_client_rejects_non_positive_timeout() -> None:
+    """
+    Verify invalid timeouts are rejected at construction time.
+    """
+    with pytest.raises(SpecError, match="timeout"):
+        UrllibTokenClient(timeout=0)

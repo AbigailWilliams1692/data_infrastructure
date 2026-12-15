@@ -4,7 +4,7 @@
 # @Description: DB-API transport: parameterised selects, identifier
 #               validation and offset pagination.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
@@ -12,17 +12,18 @@
 ################################################################################
 # Standard Libraries
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
 # Local Modules
-from datainfra.contract.errors import SpecError, TransportError
+from datainfra.contract.errors import CapabilityError, SpecError, TransportError
 from datainfra.contract.ports import (
     TransportCapabilities,
     TransportRequest,
     TransportResponse,
 )
 from datainfra.contract.query import Cursor
+from datainfra.contract.write import COLUMNAR_COLUMNS_KEY, COLUMNAR_ROWS_KEY
 
 ################################################################################
 # Module Constants
@@ -37,6 +38,9 @@ DEFAULT_PAGE_SIZE: Final[int] = 500
 
 # 本传输支持的写入模式：只有纯追加，其余模式的方言差异交给专用传输
 _APPEND_MODES: Final[frozenset[str]] = frozenset({"append", "insert_only"})
+
+# 允许的绑定占位符：qmark（SQLite / DuckDB / ODBC）与 format（PostgreSQL / MySQL）
+_ALLOWED_PLACEHOLDERS: Final[frozenset[str]] = frozenset({"?", "%s"})
 
 
 ################################################################################
@@ -55,7 +59,13 @@ class SqlTransport:
 
     :param connection: Open DB-API 2.0 connection owned by the caller.
     :param page_size: Rows requested per page.
-    :raises SpecError: If ``page_size`` is not positive.
+    :param placeholder: Parameter placeholder used by the driver: ``"?"`` for
+        qmark drivers (SQLite, DuckDB, ODBC) or ``"%s"`` for format drivers
+        (psycopg, psycopg2, pymysql).
+    :param order_by: Optional column names for deterministic ``ORDER BY``
+        across offset pages, each validated against the identifier whitelist.
+    :raises SpecError: If ``page_size`` is not positive, ``placeholder`` is
+        unsupported, or an ``order_by`` column is not a safe identifier.
     """
 
     ############################################################################
@@ -66,21 +76,41 @@ class SqlTransport:
     ############################################################################
     # Constructor Method
     ############################################################################
-    def __init__(self, connection: Any, *, page_size: int = DEFAULT_PAGE_SIZE) -> None:
+    def __init__(
+        self,
+        connection: Any,
+        *,
+        page_size: int = DEFAULT_PAGE_SIZE,
+        placeholder: str = "?",
+        order_by: Sequence[str] = (),
+    ) -> None:
         """
-        Store the connection and the page size.
+        Store the connection, paging size and SQL dialect options.
 
         :param connection: Open DB-API 2.0 connection owned by the caller.
         :param page_size: Rows requested per page.
-        :raises SpecError: If ``page_size`` is not positive.
+        :param placeholder: Parameter placeholder (``"?"`` or ``"%s"``).
+        :param order_by: Optional columns for deterministic ``ORDER BY``.
+        :raises SpecError: If ``page_size``, ``placeholder`` or ``order_by`` is
+            invalid.
         """
         # 页大小是翻页的粒度，0 或负数会让游标原地不动
         if page_size < 1:
             raise SpecError(f"page_size must be >= 1, got {page_size}")
+        if placeholder not in _ALLOWED_PLACEHOLDERS:
+            raise SpecError(
+                f"placeholder must be one of {sorted(_ALLOWED_PLACEHOLDERS)}, "
+                f"got {placeholder!r}"
+            )
+        for column in order_by:
+            if _IDENTIFIER_PATTERN.match(column) is None:
+                raise SpecError(f"unsafe order_by identifier: {column!r}")
 
         # 只持有引用，不在此处执行任何语句
         self._connection = connection
         self._page_size = page_size
+        self._placeholder = placeholder
+        self._order_by = tuple(order_by)
 
     ############################################################################
     # Core Instance Methods
@@ -138,19 +168,46 @@ class SqlTransport:
 
         clause = ""
         values: list[Any] = []
+        mark = self._placeholder
         if filters:
-            conditions = " AND ".join(f"{name} = ?" for name in sorted(filters))
+            conditions = " AND ".join(f"{name} = {mark}" for name in sorted(filters))
             clause = f" WHERE {conditions}"
             values = [filters[name] for name in sorted(filters)]
 
-        # 分页走 offset 游标，与 LIMIT 一起构成可续取的页。
-        # S608 是刻意豁免：表名无法用占位符绑定，已由 _IDENTIFIER_PATTERN 白名单校验，
+        # 显式声明 order_by 时在分页前排序，避免数据库跨页行顺序不稳定
+        order_clause = (
+            f" ORDER BY {', '.join(self._order_by)}" if self._order_by else ""
+        )
+
+        # 分页走 offset 游标，同时尊重数据集显式声明的 limit / offset 参数。
+        # S608 是刻意豁免：表名与排序列都经过 _IDENTIFIER_PATTERN 白名单校验，
         # 值全部走参数绑定，不存在拼接注入面。
-        offset = 0
-        if request.cursor is not None and request.cursor.offset is not None:
-            offset = request.cursor.offset
-        sql = f"SELECT * FROM {table}{clause} LIMIT ? OFFSET ?"  # noqa: S608
-        values.extend([self._page_size, offset])
+        raw_limit = request.params.get("limit")
+        page_limit = (
+            raw_limit
+            if isinstance(raw_limit, int)
+            and not isinstance(raw_limit, bool)
+            and raw_limit >= 1
+            else self._page_size
+        )
+        raw_offset = request.params.get("offset")
+        start_offset = (
+            raw_offset
+            if isinstance(raw_offset, int)
+            and not isinstance(raw_offset, bool)
+            and raw_offset >= 0
+            else 0
+        )
+        offset = (
+            request.cursor.offset
+            if request.cursor is not None and request.cursor.offset is not None
+            else start_offset
+        )
+        sql = (
+            f"SELECT * FROM {table}{clause}{order_clause} "  # noqa: S608
+            f"LIMIT {mark} OFFSET {mark}"
+        )
+        values.extend([page_limit, offset])
 
         # 驱动异常一律收敛，保留原因链供排障
         try:
@@ -174,7 +231,7 @@ class SqlTransport:
         # 行转映射：列名来自驱动程序，映射交给解码器按 schema 取名
         payload = [dict(zip(columns, row, strict=True)) for row in rows]
         next_cursor = (
-            Cursor(offset=offset + len(rows)) if len(rows) == self._page_size else None
+            Cursor(offset=offset + len(rows)) if len(rows) == page_limit else None
         )
         return TransportResponse(payload=payload, cursor=next_cursor)
 
@@ -193,11 +250,11 @@ class SqlTransport:
         :raises SpecError: If the body is malformed or the mode is unsupported.
         :raises TransportError: If the driver rejects the statement.
         """
-        # 先卡模式：SQL 的 upsert 方言化严重，不做猜测
+        # 先卡模式：SQL 的 upsert/replace 方言化严重，统一报 CapabilityError
         if request.mode and request.mode not in _APPEND_MODES:
-            raise SpecError(
-                f"sql transport supports append only, got mode {request.mode!r}; "
-                "use a dialect specific transport for upsert or replace"
+            raise CapabilityError(
+                f"write mode {request.mode!r} on sql",
+                subject=request.dataset,
             )
 
         body = request.body
@@ -206,8 +263,8 @@ class SqlTransport:
                 f"sql write body must be a mapping, got {type(body).__name__}"
             )
 
-        columns = [str(name) for name in body.get("columns", [])]
-        rows = list(body.get("rows", []))
+        columns = [str(name) for name in body.get(COLUMNAR_COLUMNS_KEY, [])]
+        rows = list(body.get(COLUMNAR_ROWS_KEY, []))
         if not columns:
             raise SpecError("sql write body needs a column list")
 
@@ -219,7 +276,7 @@ class SqlTransport:
             return TransportResponse(payload={"accepted": 0})
 
         # S608 同样豁免：列名与表名都经过白名单，值全部走参数绑定
-        placeholders = ", ".join("?" for _ in columns)
+        placeholders = ", ".join(self._placeholder for _ in columns)
         joined = ", ".join(columns)
         sql = f"INSERT INTO {table} ({joined}) VALUES ({placeholders})"  # noqa: S608
 

@@ -5,7 +5,7 @@
 #               produces, the client it may call and the two families of
 #               scheme (header schemes and request signers).
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
@@ -68,12 +68,19 @@ class TokenClient(Protocol):
     stops being true (ADR-0008).
     """
 
-    def post_form(self, url: str, form: Mapping[str, str]) -> Mapping[str, Any]:
+    def post_form(
+        self,
+        url: str,
+        form: Mapping[str, str],
+        *,
+        headers: Mapping[str, str] | None = None,
+    ) -> Mapping[str, Any]:
         """
         Post a form and return the decoded JSON body.
 
         :param url: Absolute token endpoint URL.
         :param form: Form fields to send.
+        :param headers: Optional extra headers, e.g. HTTP Basic auth.
         :return: Decoded response body.
         """
         ...

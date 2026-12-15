@@ -1,8 +1,22 @@
 # 开发记录
 
-> 状态：生效｜最后核对：2026-12-14｜对应提交：工作区未提交
+> 状态：生效｜最后核对：2026-12-16｜对应提交：v0.8.0
 
 > 一条记录 = 一次合并的变更。倒序排列，最新在最上。六项必填：变更、为什么、影响面、验证、文档、遗留。
+
+## 2026-12-16 · release: 0.8.0（复审第二批 + HTTP 声明式分页）
+
+- **变更**：
+  - `transport/http.py` & `sources/rest_json.py`：新增 `OffsetPaging` / `TokenPaging` 声明式 HTTP 分页（关闭 `tech-debt #42/#38`），非 2xx 错误消息附带截断响应正文（最多 256B），构造期校验 `timeout > 0`；`RestJsonSource` / `RssSource` 缺省超时改为读取 `SourceSpec.default_timeout`。
+  - `contract/records.py` & `kernel/source.py`：在 `DecodedPage.__post_init__` 与 `Source._records_from` 双侧强制执行 `Field.nullable=False`（读抛 `DecodeError`，写抛 `ParamError`）。
+  - `export/mcp.py` & `__main__.py`：新增 `coerce_json_params()` 桥接 JSON 边界的 ISO `DATE` / 时区感知 `DATETIME` 字符串，CLI `fetch --params` 现可直接调用含日期参数的数据集。
+  - `transport/sql.py`：支持 `placeholder`（`"?"`/`"%s"`）与 `order_by` 白名单、尊重 `limit`/`offset` 参数，统一使用 `COLUMNAR_*` 常量并在不支持写模式时抛 `CapabilityError`。
+  - `policy/`、`transport/sdk.py`、`export/frame.py`：`AuthManager` 默认时钟改为 `time.monotonic`；`OAuth2ClientCredentials` 增 `auth_method="basic"` 并拒绝无效 `expires_in`；`UrllibTokenClient` 支持 `headers`、429 解析 `Retry-After`、校验 `timeout > 0`；`HmacSignature` 查询串改用 `urlencode` 规范化；`SdkTransport` 透传 `TransportResponse` 游标；`export.frames()` 校验跨批 schema 一致并规避空表拼接告警。
+- **为什么**：收官 0.7.1 全量复审第二批演进清单，并提前关闭影响日常接源效率最高的 `#42/#38`（绝大多数金融/体育/SaaS REST API 采用 offset 或正文 token 分页，现可零胶水代码纯声明接入）。
+- **影响面**：唯一的行为收紧是 `Field.nullable=False` 正式生效（此前声明不校验）；其余均为向后兼容的新增可选参数、新函数或故障诊断增强。所有声明式分页放在 `transport/http.py`（L2），零侵入内核与契约。
+- **验证**：六道门全绿——`check_imports` 60 模块 0 违规；`check_composition` 17 机制 24 见证 0 违规；`check_style` 0 ERROR / 0 WARN；`ruff format --check` & `ruff check` 全过；`mypy --strict` 73 文件 0 错；`pytest -q --cov` **322 passed / 89.76%**；`python -m build` + `twine check` 通过。
+- **文档**：更新 `CHANGELOG.md`（`0.8.0`）、`docs/README.md`、`docs/architecture.md`、`docs/tech-debt.md`（关闭 `#38/#42/#43/#44`）、`docs/notes/review-0.7.1.md`、`docs/notes/for-agents.md` 与本文件。
+- **遗留**：`SqlTransport` 方言化 `upsert`（`#29`）、Parquet/Excel 驱动 extras（`#30`）、写路径单元格值类型校验（`#33`）按需在后续次版本推进。
 
 ## 2026-12-14 · fix(0.7.2): 0.7.1 全量复审第一批（P0/P1 加固、测试隔离与文档纠偏）
 

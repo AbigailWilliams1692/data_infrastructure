@@ -4,7 +4,7 @@
 # @Description: Default token client: posts a form over urllib so OAuth2
 #               works out of the box, while staying replaceable.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-14
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
@@ -19,7 +19,7 @@ from urllib.parse import SplitResult, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 # Local Modules
-from datainfra.contract.errors import AuthError, DecodeError, RateLimitError
+from datainfra.contract.errors import AuthError, DecodeError, RateLimitError, SpecError
 from datainfra.contract.ports import RateLimiter
 
 ################################################################################
@@ -42,6 +42,22 @@ _DEFAULT_PORTS: Final[dict[str, int]] = {"http": 80, "https": 443}
 ################################################################################
 # Module Functions
 ################################################################################
+def _as_seconds(value: str | None) -> float | None:
+    """
+    Parse a numeric ``Retry-After`` header value into seconds.
+
+    :param value: Raw header value, may be absent or non-numeric.
+    :return: Seconds, or ``None`` when absent or unparsable.
+    """
+    # 与 HttpTransport 保持同一口径：只认秒数，非数字留给策略层退避
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
 def _effective_port(parts: SplitResult) -> int | None:
     """
     Return the port a token URL actually connects to.
@@ -182,7 +198,12 @@ class UrllibTokenClient:
         :param limiter: Quota gate consulted before each token request.
         :param proxies: Explicit proxy mapping, ``{}`` to disable proxies, or
             ``None`` to inherit environment settings.
+        :raises SpecError: If ``timeout`` is not positive.
         """
+        # 构造期拦截非正超时，避免运行时才发现配置错误
+        if timeout <= 0:
+            raise SpecError(f"timeout must be positive, got {timeout}")
+
         # 只保存配置，构造期不发请求：令牌要到第一次取数时才需要
         self._timeout = timeout
         self._limiter = limiter
@@ -194,12 +215,20 @@ class UrllibTokenClient:
     ############################################################################
     # Core Instance Methods
     ############################################################################
-    def post_form(self, url: str, form: Mapping[str, str]) -> Mapping[str, Any]:
+    def post_form(
+        self,
+        url: str,
+        form: Mapping[str, str],
+        *,
+        headers: Mapping[str, str] | None = None,
+    ) -> Mapping[str, Any]:
         """
         Post a form and return the decoded body.
 
         :param url: Absolute token endpoint URL.
         :param form: Form fields to send.
+        :param headers: Optional extra headers, e.g. HTTP Basic auth for
+            ``client_secret_basic`` token endpoints.
         :return: Decoded JSON object.
         :raises AuthError: If the endpoint refuses or answers with a non-object.
         :raises RateLimitError: If the endpoint reports quota exhaustion.
@@ -213,10 +242,13 @@ class UrllibTokenClient:
             self._limiter.acquire()
 
         payload = urlencode(dict(form)).encode("utf-8")
+        request_headers = {"Content-Type": _CONTENT_TYPE}
+        if headers:
+            request_headers.update(headers)
         request = Request(  # noqa: S310 —— URL 来自方案配置，方案由调用方声明
             url,
             data=payload,
-            headers={"Content-Type": _CONTENT_TYPE},
+            headers=request_headers,
             method="POST",
         )
         try:
@@ -224,10 +256,14 @@ class UrllibTokenClient:
                 raw = response.read()
                 charset = response.headers.get_content_charset() or DEFAULT_CHARSET
         except HTTPError as error:
-            # 令牌端点的 429 与 401 含义不同，分开映射才不会误导重试
+            # 令牌端点的 429 与 401 含义不同，分开映射并保留 Retry-After
             if error.code == 429:
+                retry_after = (
+                    error.headers.get("Retry-After") if error.headers else None
+                )
                 raise RateLimitError(
-                    f"token endpoint rate limited: {error.code}"
+                    f"token endpoint rate limited: {error.code}",
+                    retry_after=_as_seconds(retry_after),
                 ) from error
             raise AuthError(f"token endpoint rejected: http {error.code}") from error
         except (URLError, TimeoutError, OSError) as error:

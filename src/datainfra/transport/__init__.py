@@ -3,7 +3,7 @@
 # @File Path: src/datainfra/transport/__init__.py
 # @Description: Layer 2: transport implementations of the contract port.
 # @Creation Date: 2026-12-01
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
@@ -13,7 +13,12 @@
 from datainfra.transport.callable import CallableTransport
 from datainfra.transport.csv import CsvTransport
 from datainfra.transport.file import FileTransport
-from datainfra.transport.http import HttpTransport
+from datainfra.transport.http import (
+    HttpPaging,
+    HttpTransport,
+    OffsetPaging,
+    TokenPaging,
+)
 from datainfra.transport.memory import MemoryTransport
 from datainfra.transport.sdk import SdkTransport
 from datainfra.transport.sql import SqlTransport
@@ -27,8 +32,11 @@ __all__ = [
     "CallableTransport",
     "CsvTransport",
     "FileTransport",
+    "HttpPaging",
     "HttpTransport",
     "MemoryTransport",
+    "OffsetPaging",
     "SdkTransport",
     "SqlTransport",
+    "TokenPaging",
 ]

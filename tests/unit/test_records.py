@@ -4,7 +4,7 @@
 # @Description: Value object rules: field, schema, record, page and
 #               provenance invariants.
 # @Creation Date: 2026-12-01
-# @Last Update: 2026-12-01
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
@@ -117,6 +117,19 @@ def test_decoded_page_rejects_malformed_rows() -> None:
     # 解码器少写一列属于解码 bug，不能等下游碰到才算
     with pytest.raises(DecodeError):
         DecodedPage(schema=TWO_COLUMNS, rows=(Record(values=("AAA",)),))
+
+
+def test_decoded_page_enforces_non_nullable_columns() -> None:
+    """
+    Verify ``nullable=False`` columns refuse ``None`` while nullable ones pass.
+    """
+    # symbol 声明了 nullable=False，读侧出现 None 必须立报 DecodeError
+    with pytest.raises(DecodeError, match="non-nullable column 'symbol'"):
+        DecodedPage(schema=TWO_COLUMNS, rows=(Record(values=(None, 1.5)),))
+
+    # close 默认 nullable=True，允许携带 None
+    page = DecodedPage(schema=TWO_COLUMNS, rows=(Record(values=("AAA", None)),))
+    assert page.rows[0].values == ("AAA", None)
 
 
 def test_batch_reports_empty_and_count() -> None:

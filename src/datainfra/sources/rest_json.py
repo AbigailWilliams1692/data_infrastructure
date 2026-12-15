@@ -4,7 +4,7 @@
 # @Description: Generic REST/JSON source: path templates, link based
 #               pagination and JSON path extraction.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
@@ -22,7 +22,7 @@ from datainfra.contract.records import Field, FieldType, Schema
 from datainfra.kernel.plan import Plan
 from datainfra.kernel.source import Source
 from datainfra.reader.json import JsonReader
-from datainfra.transport.http import HttpTransport
+from datainfra.transport.http import HttpPaging, HttpTransport
 
 ################################################################################
 # Module Constants
@@ -83,6 +83,8 @@ class RestJsonSource(Source):
         default. Vendor short names (``t``, ``c``) are common enough to cover
         here instead of forcing a subclass.
     :param max_steps: Ceiling on requests when following the cursor.
+    :param paging: Optional declarative HTTP paging (:class:`OffsetPaging` or
+        :class:`TokenPaging`); ``None`` uses ``Link`` headers.
     """
 
     ############################################################################
@@ -98,7 +100,7 @@ class RestJsonSource(Source):
         self,
         base_url: str = DEFAULT_BASE_URL,
         *,
-        timeout: float = 30.0,
+        timeout: float | None = None,
         headers: Mapping[str, str] | None = None,
         datasets: Sequence[DatasetSpec] | None = None,
         records_path: str = "$",
@@ -106,12 +108,14 @@ class RestJsonSource(Source):
         transport: Transport | None = None,
         policies: Policies | None = None,
         max_steps: int = DEFAULT_MAX_STEPS,
+        paging: HttpPaging | None = None,
     ) -> None:
         """
         Wire the HTTP transport and the JSON reader.
 
         :param base_url: API root; locators are resolved against it.
-        :param timeout: Per-request timeout in seconds.
+        :param timeout: Per-request timeout in seconds; defaults to
+            ``spec.default_timeout``.
         :param headers: Headers merged into every request.
         :param datasets: Declarations to serve, defaults to the GitHub sample.
         :param records_path: Dot path to the record array inside the JSON document.
@@ -121,15 +125,22 @@ class RestJsonSource(Source):
         :param policies: Retry, quota and credential ports.
         :param max_steps: Ceiling on requests when following the cursor; raise
             it when a single query legitimately spans more pages.
+        :param paging: Optional declarative offset or token paging config.
         """
         # 解码器不绑定 schema：一个源可以声明多个形状不同的数据集。
-        # 注入传输时不拥所有权，所有权留在构造方手里。
+        # 注入传输时不拥所有权，所有权留在构造方手里；缺省超时取自 SourceSpec。
         injected = transport is not None
+        effective_timeout = self.spec.default_timeout if timeout is None else timeout
         super().__init__(
             transport=(
                 transport
                 if transport is not None
-                else HttpTransport(base_url, timeout=timeout, headers=headers)
+                else HttpTransport(
+                    base_url,
+                    timeout=effective_timeout,
+                    headers=headers,
+                    paging=paging,
+                )
             ),
             reader=JsonReader(records_path=records_path, field_map=field_map),
             owns_transport=not injected,

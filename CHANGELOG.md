@@ -5,6 +5,45 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-16
+
+0.7.1 全量复审的第二批演进版本：HTTP 声明式 offset / token 分页、读写非空校验、SQL 多方言与
+排序分页、CLI/MCP 日期边界桥接，以及策略与 SDK 适配增强。
+
+### Added
+
+- HTTP 声明式分页（提前关闭 `tech-debt #42` / `#38`）：新增 `OffsetPaging`（覆盖 EIA / FRED
+  等 `offset` + `limit`/`length` 偏移分页）与 `TokenPaging`（覆盖 Notion / Stripe / Polygon 等
+  响应正文游标分页），通过 `HttpTransport(paging=...)` 与 `RestJsonSource(paging=...)` 零胶水代码
+  启用；未配置 `paging` 时保持原有 `Link` 头分页与 `SpecError` 守卫不变。
+- `export.coerce_json_params(spec, raw)`：在 CLI 与 MCP 的 JSON 边界按声明解析 ISO 8601
+  `DATE` / 时区感知 `DATETIME` 字符串（不放松 Python 侧 `ParamSpec.coerce()` 的严格类型语义）；
+  `datainfra fetch --params` 现可直接调用含日期/时间参数的数据集。
+- `SqlTransport` 新增可选 `placeholder`（支持 `"?"` 与 `"%s"`，兼容 PostgreSQL / MySQL 驱动）与
+  `order_by`（过标识符白名单，确保 `LIMIT/OFFSET` 跨页顺序稳定），同时支持数据集声明的 `limit` /
+  `offset` 参数。
+- `OAuth2ClientCredentials` 新增 `auth_method="basic"`（RFC 6749 `client_secret_basic` HTTP Basic
+  头认证）；`TokenClient.post_form` 与 `UrllibTokenClient.post_form` 支持可选 `headers` 参数。
+- `SdkTransport` 透传直接返回的 `TransportResponse`（保留 `cursor`），解锁 SDK 适配器游标分页。
+
+### Changed
+
+- **行为收紧（非空校验）**：`Field.nullable=False` 现由读路径（`DecodedPage.__post_init__` 抛
+  `DecodeError`）与写路径（`Source._records_from` 抛 `ParamError`）双侧强制执行。
+- `RestJsonSource` 与 `RssSource` 缺省 `timeout` 改为读取 `SourceSpec.default_timeout`；
+  `HttpTransport` 与 `UrllibTokenClient` 在构造期拒绝 `timeout <= 0`。
+- `SqlTransport` 统一复用 `COLUMNAR_COLUMNS_KEY` / `COLUMNAR_ROWS_KEY`，不支持的写模式改抛
+  `CapabilityError`（`SpecError` 子类，与 `CsvTransport` 一致）。
+- `AuthManager` 默认时钟改为 `time.monotonic`，避免 NTP 校时回拨引起令牌误判过期或永不过期。
+- `UrllibTokenClient` 在 429 时解析并携带 `Retry-After`；`OAuth2ClientCredentials` 拒绝 `bool`、
+  `NaN`、`inf` 与非正数 `expires_in`。
+- `HttpTransport` 在非 2xx 错误消息中附带截断后的服务端响应正文片段（最多 256 字节），大幅改善
+  400/422/500 排障体验。
+- `HmacSignature` 查询串规范化改用 `urlencode(sorted(parse_qsl(..., keep_blank_values=True)))`，
+  消除 `%26` 与空值碰撞歧义。
+- `export.frames()` 校验所有批次的 schema 签名一致（不一致抛 `ExportError`），并在全部为空批时保留
+  声明列且规避 pandas 2.2+ `FutureWarning`。
+
 ## [0.7.2] - 2026-12-16
 
 0.7.1 全量复审后的第一批修复与安全加固（详情见 `docs/notes/review-0.7.1.md`）。

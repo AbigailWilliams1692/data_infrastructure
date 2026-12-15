@@ -4,7 +4,7 @@
 # @Description: Value objects for tabular results: fields, schema,
 #               records, decoded pages and the result envelope.
 # @Creation Date: 2026-12-01
-# @Last Update: 2026-12-01
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
@@ -267,17 +267,28 @@ class DecodedPage:
 
     def __post_init__(self) -> None:
         """
-        Reject records whose width does not match the produced schema.
+        Reject records whose width or nullability violates the schema.
 
-        :raises DecodeError: If a record carries the wrong number of values.
+        :raises DecodeError: If a record carries the wrong number of values or
+            places ``None`` in a non-nullable column.
         """
-        # 宽度错误必须在这一层炸掉：再往下就只能靠下游偶然报错才发现
+        # 宽度与非空约束必须在这一层炸掉：再往下就只能靠下游偶然报错才发现
         width = len(self.schema.fields)
+        required_columns = [
+            (col_index, col.name)
+            for col_index, col in enumerate(self.schema.fields)
+            if not col.nullable
+        ]
         for index, row in enumerate(self.rows):
             if len(row.values) != width:
                 raise DecodeError(
                     f"row {index} has {len(row.values)} values, schema declares {width}"
                 )
+            for col_index, col_name in required_columns:
+                if row.values[col_index] is None:
+                    raise DecodeError(
+                        f"row {index} has None for non-nullable column {col_name!r}"
+                    )
 
 
 @dataclass(frozen=True, slots=True)

@@ -4,15 +4,18 @@
 # @Description: OAuth2 client-credentials scheme: exchange a client id and
 #               secret for an access token, and let the engine cache it.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
 # Import Libraries
 ################################################################################
 # Standard Libraries
+import base64
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import Final
 
 # Local Modules
 from datainfra.contract.errors import AuthError, SpecError
@@ -28,6 +31,9 @@ GRANT_TYPE: str = "client_credentials"
 # 令牌响应的字段名
 ACCESS_TOKEN_FIELD: str = "access_token"  # noqa: S105 —— 字段名，不是口令
 EXPIRES_IN_FIELD: str = "expires_in"
+
+# RFC 6749 §2.3 允许的两种客户端认证方式：表单正文或 HTTP Basic 头
+AUTH_METHODS: Final[frozenset[str]] = frozenset({"body", "basic"})
 
 
 ################################################################################
@@ -47,7 +53,10 @@ class OAuth2ClientCredentials:
     :param client_secret: Client secret, wrapped so it never prints.
     :param scope: Space separated scopes, empty when the provider needs none.
     :param extra_form: Additional form fields demanded by the provider.
-    :raises SpecError: If the URL, id or secret is empty.
+    :param auth_method: How ``client_id`` and ``client_secret`` travel to the
+        token endpoint: ``"body"`` (default, ``client_secret_post``) or
+        ``"basic"`` (``client_secret_basic`` via ``Authorization: Basic``).
+    :raises SpecError: If the URL, id, secret or auth method is invalid.
     """
 
     ############################################################################
@@ -62,12 +71,14 @@ class OAuth2ClientCredentials:
     client_secret: Secret
     scope: str = ""
     extra_form: Mapping[str, str] = field(default_factory=dict)
+    auth_method: str = "body"
 
     def __post_init__(self) -> None:
         """
         Reject a configuration that cannot produce a token.
 
-        :raises SpecError: If the URL, client id or secret is empty.
+        :raises SpecError: If the URL, client id, secret or auth method is
+            invalid.
         """
         # 三项任一为空都会让令牌请求必然失败，构造期就拒绝比运行时返工便宜
         if not self.token_url:
@@ -76,6 +87,11 @@ class OAuth2ClientCredentials:
             raise SpecError("oauth2 scheme needs a client_id")
         if not self.client_secret:
             raise SpecError("oauth2 scheme needs a client_secret")
+        if self.auth_method not in AUTH_METHODS:
+            raise SpecError(
+                f"oauth2 auth_method must be one of {sorted(AUTH_METHODS)}, "
+                f"got {self.auth_method!r}"
+            )
 
     ############################################################################
     # Core Instance Methods
@@ -101,7 +117,13 @@ class OAuth2ClientCredentials:
         if client is None:
             raise SpecError("oauth2 scheme requires a token client")
 
-        response = client.post_form(self.token_url, self._form())
+        # basic 模式通过 HTTP Basic 头送凭据，body 模式沿用零额外参数调用兼容旧客户端
+        if self.auth_method == "basic":
+            response = client.post_form(
+                self.token_url, self._form(), headers=self._basic_headers()
+            )
+        else:
+            response = client.post_form(self.token_url, self._form())
         token = response.get(ACCESS_TOKEN_FIELD)
         if not isinstance(token, str) or not token:
             # 只报字段名与收到的键，不回显响应体：令牌端点也可能回传敏感信息
@@ -124,27 +146,43 @@ class OAuth2ClientCredentials:
 
         :return: Form fields in the shape RFC 6749 expects.
         """
-        # grant_type 与凭据是必填项，scope 仅在声明时发送
-        form = {
-            "grant_type": GRANT_TYPE,
-            "client_id": self.client_id,
-            "client_secret": self.client_secret.reveal(),
-        }
+        # grant_type 是必填项；仅 body 模式把凭据放表单，basic 模式改走请求头
+        form = {"grant_type": GRANT_TYPE}
+        if self.auth_method == "body":
+            form["client_id"] = self.client_id
+            form["client_secret"] = self.client_secret.reveal()
         if self.scope:
             form["scope"] = self.scope
         form.update(self.extra_form)
         return form
+
+    def _basic_headers(self) -> dict[str, str]:
+        """
+        Build the HTTP Basic header for ``client_secret_basic``.
+
+        :return: Mapping carrying ``Authorization: Basic ...``.
+        """
+        # RFC 6749 §2.3.1：Basic 认证将 client_id:client_secret 做 UTF-8 Base64 编码
+        pair = f"{self.client_id}:{self.client_secret.reveal()}".encode()
+        encoded = base64.b64encode(pair).decode("ascii")
+        return {"Authorization": f"Basic {encoded}"}
 
     def _expires_in(self, response: Mapping[str, object]) -> float | None:
         """
         Read the lifetime the provider reported.
 
         :param response: Decoded token response.
-        :return: Seconds of validity, or ``None`` when the provider omits it.
+        :return: Positive finite seconds of validity, or ``None`` when absent
+            or invalid.
         """
-        # 供应商可能给字符串或数字，能转成浮点即可；转不了就当作不限期
+        # 供应商可能给字符串或数字；拒绝 bool / NaN / inf / 非正数，避免构造失败
         raw = response.get(EXPIRES_IN_FIELD)
-        try:
-            return float(raw)  # type: ignore[arg-type]
-        except (TypeError, ValueError):
+        if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
             return None
+        try:
+            parsed = float(raw)
+        except ValueError:
+            return None
+        if not math.isfinite(parsed) or parsed <= 0:
+            return None
+        return parsed

@@ -4,7 +4,7 @@
 # @Description: Integration test for the command line: it loads a registry from
 #               a user module, then lists, fetches and describes tools.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-14
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
@@ -279,3 +279,78 @@ def test_non_registry_factory_return_exits_with_wiring_error(
 
     assert code == 3
     assert "SourceRegistry" in capsys.readouterr().err
+
+
+def test_fetch_parses_iso_date_params_via_json_boundary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """
+    Verify CLI ``--params`` can invoke datasets declaring ``DATE`` parameters.
+
+    :param tmp_path: Pytest supplied temporary directory.
+    :param monkeypatch: Fixture used to extend ``sys.path``.
+    :param capsys: Pytest capture fixture.
+    """
+    # 含 DATE 参数的数据集经 JSON 边界桥接后，CLI 直接传 ISO 字符串即可跑通
+    module = tmp_path / "date_registry.py"
+    module.write_text(
+        """
+from datainfra import (
+    DatasetSpec,
+    Field,
+    FieldType,
+    Kind,
+    ParamSpec,
+    Schema,
+    Source,
+    SourceSpec,
+    TransportResponse,
+)
+from datainfra.catalogs import SourceRegistry
+from datainfra.reader import RecordsReader
+from datainfra.transport import MemoryTransport
+
+SCHEMA = Schema(fields=(Field(name="symbol", type=FieldType.STRING, nullable=False),))
+SPEC = DatasetSpec(
+    name="demo.daily",
+    kind=Kind.SERIES,
+    output=SCHEMA,
+    params=(ParamSpec(name="day", type=FieldType.DATE, required=True),),
+)
+
+
+class DemoSource(Source):
+    spec = SourceSpec(id="demo")
+    datasets = (SPEC,)
+
+
+def build_registry():
+    transport = MemoryTransport(pages=[TransportResponse(payload=[{"symbol": "NG"}])])
+    return SourceRegistry().register(
+        "demo", lambda: DemoSource(transport=transport, reader=RecordsReader(SCHEMA))
+    )
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    code = main(
+        [
+            "--module",
+            "date_registry",
+            "fetch",
+            "--source",
+            "demo",
+            "--dataset",
+            "demo.daily",
+            "--params",
+            '{"day": "2026-12-16"}',
+            "--format",
+            "jsonl",
+        ]
+    )
+
+    assert code == 0
+    assert json.loads(capsys.readouterr().out.strip()) == {"symbol": "NG"}

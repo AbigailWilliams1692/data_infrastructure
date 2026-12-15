@@ -4,7 +4,7 @@
 # @Description: The source facade: resolves a dataset name, builds a
 #               plan, drives the loop and enforces the envelope.
 # @Creation Date: 2026-12-01
-# @Last Update: 2026-12-14
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
@@ -667,9 +667,14 @@ class Source:
         :raises ParamError: If a mapping lacks a column, carries an unknown one,
             or a record has the wrong width.
         """
-        # 映射行按声明顺序取值，顺序由库负责而不是调用方
+        # 映射行按声明顺序取值，顺序由库负责而不是调用方；同时校验非空列
         columns = spec.output.column_names
         width = len(columns)
+        required_columns = [
+            (col_index, col.name)
+            for col_index, col in enumerate(spec.output.fields)
+            if not col.nullable
+        ]
         records: list[Record] = []
 
         for index, row in enumerate(rows):
@@ -679,16 +684,22 @@ class Source:
                         f"row {index} has {len(row.values)} values, schema has {width}"
                     )
                     raise ParamError(message)
-                records.append(row)
-                continue
+                record = row
+            else:
+                unknown = sorted(set(row) - set(columns))
+                if unknown:
+                    raise ParamError(f"row {index} has unknown columns: {unknown}")
+                missing = [name for name in columns if name not in row]
+                if missing:
+                    raise ParamError(f"row {index} is missing columns: {missing}")
+                record = Record(values=tuple(row[name] for name in columns))
 
-            unknown = sorted(set(row) - set(columns))
-            if unknown:
-                raise ParamError(f"row {index} has unknown columns: {unknown}")
-            missing = [name for name in columns if name not in row]
-            if missing:
-                raise ParamError(f"row {index} is missing columns: {missing}")
-            records.append(Record(values=tuple(row[name] for name in columns)))
+            for col_index, col_name in required_columns:
+                if record.values[col_index] is None:
+                    raise ParamError(
+                        f"row {index} has None for non-nullable column {col_name!r}"
+                    )
+            records.append(record)
 
         return tuple(records)
 

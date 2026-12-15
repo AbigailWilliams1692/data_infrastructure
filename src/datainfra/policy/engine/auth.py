@@ -5,7 +5,7 @@
 #               it before it expires, and reports whether renewal is
 #               possible after a rejection.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
@@ -49,7 +49,8 @@ class AuthManager:
     :param scheme: Scheme producing the credential.
     :param client: Token client handed to schemes that need the network.
     :param source: Source identifier used to tag errors.
-    :param clock: Wall clock, injectable so expiry is testable.
+    :param clock: Monotonic clock, injectable so expiry is testable and immune
+        to wall-clock jumps.
     :param skew: Seconds before expiry at which a refresh is triggered.
     :raises SpecError: If ``skew`` is negative.
     """
@@ -60,7 +61,7 @@ class AuthManager:
     scheme: AuthScheme
     client: TokenClient | None = None
     source: str = ""
-    clock: Callable[[], float] = time.time
+    clock: Callable[[], float] = time.monotonic
     skew: float = DEFAULT_SKEW_SECONDS
     _result: AuthResult | None = field(default=None, init=False, repr=False)
     _expires_at: float | None = field(default=None, init=False, repr=False)

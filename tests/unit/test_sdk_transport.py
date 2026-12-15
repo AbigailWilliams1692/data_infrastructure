@@ -4,7 +4,7 @@
 # @Description: Unit tests for the third party SDK adapter: one call, an
 #               optional blocking wait, and an honest error mapping.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
@@ -17,7 +17,14 @@ from typing import Any
 import pytest
 
 # Local Modules
-from datainfra import AuthError, TransportCapabilities, TransportError, TransportRequest
+from datainfra import (
+    AuthError,
+    Cursor,
+    TransportCapabilities,
+    TransportError,
+    TransportRequest,
+    TransportResponse,
+)
 from datainfra.transport import SdkTransport
 from datainfra.transport.sdk import sdk_payload
 
@@ -41,6 +48,20 @@ def test_sdk_transport_returns_the_sdk_payload() -> None:
     response = transport.send(TransportRequest(dataset="d"))
 
     assert response.payload == {"rows": [1, 2]}
+
+
+def test_sdk_transport_passes_through_transport_response_with_cursor() -> None:
+    """
+    Verify an SDK callback returning :class:`TransportResponse` preserves cursor.
+    """
+    # 允许 SDK 适配器直接返回 TransportResponse，从而自然接入游标分页
+    page = TransportResponse(payload={"rows": [1]}, cursor=Cursor(token="next-1"))
+    transport = SdkTransport(lambda request: page, capabilities=SDK_CAPS)
+
+    response = transport.send(TransportRequest(dataset="d"))
+
+    assert response == page
+    assert response.cursor == Cursor(token="next-1")
 
 
 def test_sdk_transport_waits_through_finish() -> None:

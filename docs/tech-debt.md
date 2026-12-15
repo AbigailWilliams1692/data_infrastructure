@@ -1,6 +1,6 @@
 # 技术欠账
 
-> 状态：生效｜最后核对：2026-12-14｜对应提交：工作区未提交
+> 状态：生效｜最后核对：2026-12-16｜对应提交：v0.8.0
 
 **登记原则**：不为了显得干净而隐藏取舍。每条写清「现在的行为 → 会怎么坏 → 什么触发修」。
 已解决的删掉，不改成「已完成」。刻意为之的取舍另列在文末，不算欠账。
@@ -35,21 +35,17 @@
 | 25 | `policy/schemes/` | 未实现 `jwt_keypair`（RS256 需非对称加密，标准库没有）与 AWS SigV4；`HmacSignature` 是通用形态，不是某家规范 | 接入要求 JWT 断言或 S3 的源 | JWT 走 extras（`cryptography`）；SigV4 单独成文件，用 `RequestView` 的完整视图实现 |
 | 26 | `policy/engine/rate_limit.py` | 只有令牌桶；滑动窗口、并发信号量、按次计费（credits）均未实现 | 遇到按「每月 credits」或「最大并发 N」计费的供应商 | 各自新增实现，接口仍是 `acquire() -> float`，内核不需要改 |
 | 27 | `kernel/source.py::_send` | 非本库异常一律收敛成可重试的 `TransportError`；自定义传输里的逻辑 bug 会被重试三次 | 第一次因传输实现 bug 导致重复请求 | 让传输显式声明错误分类；在此之前宁可多试也不要吞掉瞬时网络错误 |
-| 29 | `transport/sql.py` | 写入只支持 `append` / `insert_only`；`upsert` 与 `replace` 需要方言化的 `ON CONFLICT`，本传输直接拒绝；另硬编码 `?` 占位符且缺 `ORDER BY` | 需要按主键更新已有行，或接入 PostgreSQL/MySQL（计划 `0.8.0` 先补方言占位符与 `order_by`） | 按方言新增传输（`sqlite` / `postgres`）处理 upsert；通用传输提供可配置 `placeholder`/`order_by` |
+| 29 | `transport/sql.py` | 写入只支持 `append` / `insert_only`；`upsert` 与 `replace` 需要方言化的 `ON CONFLICT`，本传输直接拒绝（`?`/`%s` 占位符与 `order_by` 已在 `0.8.0` 落地） | 需要按主键更新已有行 | 按方言新增传输（`sqlite` / `postgres`），而不是在通用传输里猜语法 |
 | 30 | `transport/csv.py` | 写入只有 `append` / `replace`；`upsert` / `insert_only` 在文件上没有语义，直接拒绝。Parquet / Excel 未做 | 需要按主键更新已有行，或要写 Excel | 方言化写入器（按格式新增传输）；Excel / Parquet 走 extras |
 | 31 | `catalogs/` 领域目录与反射脚手架 | 关系库反射生成声明、按领域聚合（forex / news）都未做；`catalogs/` 目前只有注册表 | 公司库表数量超过十几张，手写声明开始重复 | 反射 `information_schema` 生成 `datasets.py`，人工过一遍提交 |
-| 33 | `kernel/source.py::_records_from` | 写入前只校验列名与宽度，不校验值类型与 `Field.nullable=False`；`FLOAT` 列塞字符串要到驱动才报错 | `0.8.0`（非空校验已拍板；值类型校验按需补齐） | 读/写侧启用 `Field.nullable=False` 校验；值类型复用 `ParamSpec.coerce` 规则 |
+| 33 | `kernel/source.py::_records_from` | 写入前已校验列名、宽度与 `Field.nullable=False`（`0.8.0`），但尚未校验单元格值类型；`FLOAT` 列塞字符串要到驱动才报错 | 第一次因类型不符在驱动层报错且消息不可读 | 复用 `ParamSpec.coerce` 的类型规则做值校验，失败报 `ParamError` |
 | 34 | `__main__.py` | `--params` 只收 JSON 字符串，不支持 stdin；没有 `write` 子命令 | 需要从 shell 灌数据 | 增加 `--params-file -` 与 `write` 子命令，复用同一注册表 |
 | 35 | `transport/csv.py` | 并发写不安全：`capabilities.thread_safe=False`，多线程或多进程同时追加没有锁，表头判断也可能撞车 | 两个任务同时往同一个落地文件写 | 提供「先写临时文件再合并」的批量入口，或让调用方按文件分片 |
 | 36 | `transport/csv.py` | 追加时用「文件非空即认为已有表头」的启发式；若已有文件的列顺序与声明不同，会写出错位的表 | 复用别人手工维护的 CSV | 写前读一次表头做比对，不一致时报错而不是追加 |
 | 37 | `__main__.py` | `max_steps`、`field_map` 这类源级配置无法从命令行覆盖 | 需要临时放宽页数上限 | 增加 `--option key=value`，按源工厂的签名注入 |
-| 38 | `contract/query.py`、`server` 侧 | `Cursor.token` 没有内置传输消费：正文游标必须由调用方包一层传输翻译成查询参数。`HttpTransport` 现在直接拒绝，避免静默重复第一页 | 接入第 2 家「正文游标」供应商 | 让数据集声明游标参数名，由 `HttpTransport` 自己映射；届时 token 成为一等能力 |
 | 39 | `contract/records.py` | 转换器登记表是全局可变状态：后登记的会覆盖先登记的，没有卸载与命名冲突检测 | 两个库都想登记 `dataframe` | 登记时检测重复并报错，或改成 (name, source) 二元键 |
-| 40 | `kernel/source.py` | 783 行、22 个方法，同时承载读调度、写管道与观测聚合。风险不在行数而在改动半径：`_execute` 禁止覆写，写路径只能与读路径共用私有状态 | 下一次写路径变更（如 `#29` upsert 方言化），或再加第三条管道（同步 / CDC） | 抽 `kernel/write.py::WritePipeline`，`Source.write` 退化为 5 行委托；代价是跨文件传 6 个私有依赖，收益不足前不拆 |
+| 40 | `kernel/source.py` | 835 行、24 个方法，同时承载读调度、写管道与观测聚合。风险不在行数而在改动半径：`_execute` 禁止覆写，写路径只能与读路径共用私有状态 | 下一次写路径变更（如 `#29` upsert 方言化），或再加第三条管道（同步 / CDC） | 抽 `kernel/write.py::WritePipeline`，`Source.write` 退化为 5 行委托；代价是跨文件传 6 个私有依赖，收益不足前不拆 |
 | 41 | `sources/*.py` | 四个源的构造器各自重复装配规则（`owns_transport` / `policies` / `encoder` 组合，10–16 行），「谁拥有传输」没有单点表达 | 写第五个源时仍要抄一遍，或装配规则变复杂 | 加 `kernel/assembly.py::assemble()` 或 `Wiring` dataclass；按 ADR-0010，第五个源出现时再判断差异是否真的可抽象 |
-| 42 | `transport/http.py` | 只消费 `next_url` 一种游标；`token` 与 `offset` 直接报错，须由调用方包传输或拆成静态步。offset 分页是金融数据 API 的主流（EIA、FRED），目前每个源都要自己写 `plan()` | 接第 3 家 offset 分页的供应商 | 让 `DatasetSpec` 声明 `paging={"offset_param": "offset", "size_param": "length"}`，`HttpTransport` 按声明消费 `Cursor.offset`；届时 offset 成为一等能力 |
-| 43 | `__main__.py`、`export/mcp.py` | CLI `--params` 与 MCP JSON 边界只能给 ISO 字符串，而 `ParamSpec.coerce()` 拒绝字符串传入 `DATE`/`DATETIME`，含日期参数的数据集目前无法从 CLI/MCP 直接调用 | `0.8.0` 落地 | 在 JSON 边界提供显式 ISO 8601 反序列化桥接函数，保持 Python 侧 `ParamSpec.coerce` 严格语义不变 |
-| 44 | `policy/`、`transport/sdk.py`、`transport/http.py` | `AuthManager` 用墙钟 `time.time`（易受 NTP 回拨影响）；OAuth2 缺 `client_secret_basic`；`SdkTransport` 无法透传 `TransportResponse.cursor`；HTTP 非 2xx 丢失服务端错误正文摘要 | `0.8.0` 落地 | 统一改用单调时钟、补 Basic 认证与 `Retry-After`、允许 SDK 透传响应对象、附带截断错误正文 |
 
 ## 2. 不属于欠账的取舍
 

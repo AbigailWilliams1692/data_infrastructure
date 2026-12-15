@@ -4,7 +4,7 @@
 # @Description: Unit tests for the export layer: records, JSON Lines, DataFrames
 #               and MCP tool descriptions.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
@@ -12,7 +12,7 @@
 ################################################################################
 # Standard Libraries
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 # Third-Party Libraries
@@ -21,9 +21,11 @@ import pytest
 # Local Modules
 from datainfra import (
     DatasetSpec,
+    ExportError,
     Field,
     FieldType,
     Kind,
+    ParamError,
     ParamSpec,
     Provenance,
     Record,
@@ -33,6 +35,7 @@ from datainfra import (
     WriteSpec,
 )
 from datainfra.export import (
+    coerce_json_params,
     frames,
     to_frame,
     to_jsonl,
@@ -218,6 +221,60 @@ def test_tool_specs_keep_declaration_order() -> None:
     names = [spec["name"] for spec in tool_specs((SPEC, SPEC))]
 
     assert names == ["equity_daily", "equity_daily"]
+
+
+def test_coerce_json_params_parses_iso_dates_and_datetimes() -> None:
+    """
+    Verify JSON boundary coercion converts declared ISO dates and datetimes.
+    """
+    # CLI 与 MCP 只能传 JSON 字符串；边界函数按声明转为 Python 对象且拒绝无时区时间
+    spec = DatasetSpec(
+        name="equity.window",
+        kind=Kind.SERIES,
+        output=SCHEMA,
+        params=(
+            ParamSpec(name="day", type=FieldType.DATE),
+            ParamSpec(name="since", type=FieldType.DATETIME),
+            ParamSpec(name="symbol", type=FieldType.STRING),
+        ),
+    )
+
+    coerced = coerce_json_params(
+        spec,
+        {
+            "day": "2026-12-16",
+            "since": "2026-12-16T09:30:00+00:00",
+            "symbol": "AAA",
+        },
+    )
+
+    assert coerced["day"] == date(2026, 12, 16)
+    assert coerced["since"] == datetime(2026, 12, 16, 9, 30, tzinfo=UTC)
+    assert coerced["symbol"] == "AAA"
+
+    with pytest.raises(ParamError, match="ISO date"):
+        coerce_json_params(spec, {"day": "not-a-date"})
+    with pytest.raises(ParamError, match="timezone-aware"):
+        coerce_json_params(spec, {"since": "2026-12-16T09:30:00"})
+
+
+def test_frames_rejects_mismatched_schemas_and_keeps_empty_columns() -> None:
+    """
+    Verify ``frames`` refuses schema drift and preserves columns on empty pages.
+    """
+    pytest.importorskip("pandas")
+    empty_frame = frames([_batch(rows=()), _batch(rows=())])
+    assert list(empty_frame.columns) == ["symbol", "close", "ts"]
+    assert len(empty_frame) == 0
+
+    other_schema = Schema(fields=(Field(name="symbol", type=FieldType.STRING),))
+    other_batch = RecordBatch(
+        schema=other_schema,
+        rows=(Record(values=("AAA",)),),
+        provenance=_batch().provenance,
+    )
+    with pytest.raises(ExportError, match="does not match"):
+        frames([_batch(), other_batch])
 
 
 def _batch(rows: tuple[Record, ...] | None = None) -> RecordBatch:

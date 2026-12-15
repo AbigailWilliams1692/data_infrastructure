@@ -4,7 +4,7 @@
 # @Description: HTTP transport on the standard library: path templates,
 #               link-based pagination and a typed error mapping.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-14
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
@@ -14,7 +14,8 @@
 import json
 import re
 import string
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Final, NamedTuple
 from urllib.error import HTTPError, URLError
@@ -80,6 +81,19 @@ _LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"localhost", "127.0.0.1", ":
 
 # 默认端口：比较同源时要把「没写端口」与「写了默认端口」视为同一个
 _DEFAULT_PORTS: Final[dict[str, int]] = {"http": 80, "https": 443}
+
+# 非 2xx 响应错误正文截断上限（字节）：够看清服务端原因，又不把整页 HTML 灌进日志
+_ERROR_BODY_LIMIT: Final[int] = 256
+
+# 声明式分页 JSON 点路径的根标记
+_JSON_ROOT: Final[str] = "$"
+
+
+################################################################################
+# Type Aliases
+################################################################################
+# HTTP 传输支持的两种声明式分页配置（缺省 None 时沿用 Link 头分页）
+type HttpPaging = OffsetPaging | TokenPaging
 
 
 ################################################################################
@@ -195,6 +209,66 @@ def _is_credential_header(name: str) -> bool:
     return any(hint in lowered for hint in _CREDENTIAL_HINTS)
 
 
+def _parse_json_path(path: str, *, require_segment: bool = False) -> tuple[str, ...]:
+    """
+    Validate and split a ``$``-rooted JSON dot path for declarative paging.
+
+    :param path: Dot path such as ``$`` or ``$.response.data``.
+    :param require_segment: Whether at least one field segment is required.
+    :return: Path segments to walk from the root JSON value.
+    :raises SpecError: If the path syntax is invalid.
+    """
+    # 声明式分页路径在构造期校验，避免拼错路径到运行期静默停止翻页
+    if path == _JSON_ROOT:
+        if require_segment:
+            raise SpecError(f"paging path must name a field beneath {_JSON_ROOT!r}")
+        return ()
+    if not path.startswith(f"{_JSON_ROOT}."):
+        raise SpecError(
+            f"paging path must be {_JSON_ROOT!r} or start with '{_JSON_ROOT}.', "
+            f"got {path!r}"
+        )
+    segments = tuple(path[len(_JSON_ROOT) + 1 :].split("."))
+    if any(not segment for segment in segments):
+        raise SpecError(f"paging path contains an empty segment: {path!r}")
+    return segments
+
+
+def _walk_json(document: Any, segments: tuple[str, ...]) -> Any:
+    """
+    Walk dot-path segments inside a decoded JSON document.
+
+    :param document: Decoded JSON value.
+    :param segments: Field names to traverse.
+    :return: Extracted value, or ``None`` when any segment is absent.
+    """
+    # 分页探针缺失某个字段只意味着没有下一页，不在这里抛 DecodeError
+    node = document
+    for segment in segments:
+        if not isinstance(node, Mapping) or segment not in node:
+            return None
+        node = node[segment]
+    return node
+
+
+def _error_snippet(error: HTTPError) -> str:
+    """
+    Read a bounded, single-line snippet of an HTTP error response body.
+
+    :param error: Error raised by ``urlopen``.
+    :return: Compact text snippet, or empty string when unreadable.
+    """
+    # 只读前 256 字节并折成单行：排障时能看到服务端拒绝原因，又不撑爆日志
+    try:
+        raw = error.read(_ERROR_BODY_LIMIT)
+    except Exception:
+        return ""
+    if not raw:
+        return ""
+    text = raw.decode(DEFAULT_CHARSET, errors="replace")
+    return " ".join(text.split())
+
+
 ################################################################################
 # Module Classes
 ################################################################################
@@ -272,6 +346,107 @@ class PreparedHttpRequest(NamedTuple):
     body: bytes | None
 
 
+@dataclass(frozen=True, slots=True)
+class OffsetPaging:
+    """
+    Declarative offset/limit pagination over HTTP query parameters.
+
+    Covers providers such as EIA and FRED that paginate with numeric offsets
+    and a page size parameter instead of ``Link`` headers (tech-debt #42).
+
+    :param offset_param: Query parameter carrying the zero-based row offset.
+    :param limit_param: Query parameter carrying the requested page size.
+    :param page_size: Rows requested per page; fewer rows stops pagination.
+    :param records_path: Dot path to the record array inside the JSON response,
+        e.g. ``$`` or ``$.response.data``.
+    :param start_offset: Offset used for the first page when not overridden.
+    :raises SpecError: If parameter names, page size, offset or path is invalid.
+    """
+
+    ############################################################################
+    # Constructor Method
+    ############################################################################
+    offset_param: str = "offset"
+    limit_param: str = "limit"
+    page_size: int = 100
+    records_path: str = _JSON_ROOT
+    start_offset: int = 0
+
+    def __post_init__(self) -> None:
+        """
+        Reject paging parameters that cannot advance cleanly.
+
+        :raises SpecError: If names are empty, sizes are non-positive or path is
+            malformed.
+        """
+        # 构造期拦截无效声明，避免取数时静默死循环或停在第一页
+        if not self.offset_param or not self.limit_param:
+            raise SpecError("offset_param and limit_param must be non-empty")
+        if self.page_size < 1:
+            raise SpecError(f"page_size must be >= 1, got {self.page_size}")
+        if self.start_offset < 0:
+            raise SpecError(f"start_offset must be >= 0, got {self.start_offset}")
+        _parse_json_path(self.records_path)
+
+    ############################################################################
+    # Utility Methods
+    ############################################################################
+    @property
+    def segments(self) -> tuple[str, ...]:
+        """
+        Return the parsed dot-path segments for the record array.
+
+        :return: Tuple of field names from the root document.
+        """
+        return _parse_json_path(self.records_path)
+
+
+@dataclass(frozen=True, slots=True)
+class TokenPaging:
+    """
+    Declarative body-token pagination over HTTP query parameters.
+
+    Covers providers such as Notion, Stripe and Polygon that return an opaque
+    cursor token inside the JSON response body and expect it back as a query
+    parameter on the next request (tech-debt #38).
+
+    :param token_param: Query parameter sent on page 2 and beyond.
+    :param token_path: Dot path to the next-page token inside the JSON body,
+        e.g. ``$.next_cursor``.
+    :raises SpecError: If the parameter name is empty or the path is malformed.
+    """
+
+    ############################################################################
+    # Constructor Method
+    ############################################################################
+    token_param: str = "cursor"  # noqa: S105 —— 游标查询参数名，不是口令
+    token_path: str = "$.next_cursor"  # noqa: S105 —— 游标字段路径，不是口令
+
+    def __post_init__(self) -> None:
+        """
+        Reject empty parameter names or malformed token paths.
+
+        :raises SpecError: If ``token_param`` is empty or ``token_path`` is
+            invalid.
+        """
+        # 令牌路径必须指向 JSON 正文里的具体字段，不能是根 "$"
+        if not self.token_param:
+            raise SpecError("token_param must be non-empty")
+        _parse_json_path(self.token_path, require_segment=True)
+
+    ############################################################################
+    # Utility Methods
+    ############################################################################
+    @property
+    def segments(self) -> tuple[str, ...]:
+        """
+        Return the parsed dot-path segments for the cursor token.
+
+        :return: Tuple of field names from the root document.
+        """
+        return _parse_json_path(self.token_path, require_segment=True)
+
+
 class HttpTransport:
     """
     Perform HTTP requests over ``urllib``.
@@ -291,7 +466,11 @@ class HttpTransport:
     :param proxies: Explicit proxy mapping passed to ``ProxyHandler``, or
         ``None`` to follow standard library environment rules. Pass ``{}`` to
         bypass system proxies.
-    :raises SpecError: If ``base_url`` is not an http(s) URL.
+    :param paging: Optional declarative paging configuration
+        (:class:`OffsetPaging` or :class:`TokenPaging`); ``None`` uses ``Link``
+        headers only.
+    :raises SpecError: If ``base_url`` is not an http(s) URL or ``timeout`` is
+        not positive.
     """
 
     ############################################################################
@@ -311,6 +490,7 @@ class HttpTransport:
         method: str = "GET",
         signer: Callable[[RequestView], Mapping[str, str]] | None = None,
         proxies: Mapping[str, str] | None = None,
+        paging: HttpPaging | None = None,
     ) -> None:
         """
         Validate the prefix and store the defaults.
@@ -322,14 +502,18 @@ class HttpTransport:
         :param signer: Callable signing a fully rendered request.
         :param proxies: Explicit proxy mapping, ``{}`` to disable proxies, or
             ``None`` to inherit environment settings.
-        :raises SpecError: If ``base_url`` is not an http(s) URL.
+        :param paging: Optional declarative offset or token paging config.
+        :raises SpecError: If ``base_url`` is not an http(s) URL or ``timeout``
+            is not positive.
         """
-        # 方案校验放在构造期：运行时才发现是 file:// 就太晚了。
+        # 方案与超时校验放在构造期：运行时才发现是 file:// 或 0 秒超时就太晚了。
         # 空 base_url 表示所有 locator 都是绝对 URL，由调用方自行负责。
         if base_url:
             scheme = base_url.split(":", 1)[0].lower()
             if scheme not in ALLOWED_SCHEMES:
                 raise SpecError(f"base_url must use http or https, got {base_url!r}")
+        if timeout <= 0:
+            raise SpecError(f"timeout must be positive, got {timeout}")
 
         # 只保存配置，不建连接池、不发请求
         self._base_url = base_url.rstrip("/")
@@ -337,6 +521,7 @@ class HttpTransport:
         self._headers = dict(headers or {})
         self._method = method.upper()
         self._signer = signer
+        self._paging = paging
         # 显式传入 proxies（含 {} 绕过系统代理）时接管代理处理器，否则沿用默认行为
         handlers: list[Any] = [_SameHostRedirectHandler()]
         if proxies is not None:
@@ -362,21 +547,28 @@ class HttpTransport:
         # 游标里的完整 URL 优先级最高，模板与参数在这一步都不再参与。
         # 但它来自服务端响应头，必须先过一遍边界检查才能当请求目标。
         cursor = request.cursor
-        if cursor is not None and cursor.token is not None:
-            # token 游标的参数名由供应商决定，这里猜一个名字只会静默重复第一页
+        if (
+            cursor is not None
+            and cursor.token is not None
+            and not isinstance(self._paging, TokenPaging)
+        ):
+            # 未配置 TokenPaging 时拒绝猜测参数名，避免静默重复第一页
             message = (
                 f"{request.dataset!r} carries a token cursor, which this "
-                "transport does not consume; wrap it and translate the token "
-                "into a query parameter, then clear the cursor"
+                "transport does not consume; pass paging=TokenPaging(...) "
+                "or wrap the transport to translate it"
             )
             raise SpecError(message)
-        if cursor is not None and cursor.offset is not None:
-            # 与 token 同理：offset 的参数名也可能是 skip / page / start。
-            # 静默忽略它会让翻页反复取第一页，而调用方只看到「数据重复」。
+        if (
+            cursor is not None
+            and cursor.offset is not None
+            and not isinstance(self._paging, OffsetPaging)
+        ):
+            # 未配置 OffsetPaging 时拒绝猜测参数名，避免反复取第一页
             message = (
                 f"{request.dataset!r} carries an offset cursor, which this "
-                "transport does not consume; emit one Step per page carrying the "
-                "offset in Step.params, or wrap the transport to translate it"
+                "transport does not consume; pass paging=OffsetPaging(...), "
+                "emit Step.params, or wrap the transport to translate it"
             )
             raise SpecError(message)
         if cursor is not None and cursor.next_url is not None:
@@ -388,6 +580,9 @@ class HttpTransport:
         # 其余参数在模板之外的部分走 query string，None 不发送
         path, remaining = self._render_locator(request.locator, request.params)
         query = {key: value for key, value in remaining.items() if value is not None}
+        # 声明式分页参数仅在读路径注入，不影响写请求
+        if request.body is None:
+            self._apply_paging(query, cursor)
         # 空 base_url 时 locator 必须自带完整 URL；否则拼到前缀上
         url = (
             urljoin(f"{self._base_url}/", path.lstrip("/")) if self._base_url else path
@@ -440,7 +635,7 @@ class HttpTransport:
 
         return TransportResponse(
             payload=text,
-            cursor=self._next_cursor(headers),
+            cursor=self._next_cursor(headers, text=text, request=request),
             status=status,
             headers=headers,
         )
@@ -642,14 +837,51 @@ class HttpTransport:
             "http; use https or point the source at a loopback address"
         )
 
-    def _next_cursor(self, headers: Mapping[str, str]) -> Cursor | None:
+    def _apply_paging(self, query: dict[str, Any], cursor: Cursor | None) -> None:
         """
-        Read the next page position out of a ``Link`` header.
+        Inject declarative paging query parameters for one read request.
+
+        :param query: Mutable query mapping produced from locator rendering.
+        :param cursor: Active paging cursor, ``None`` on the first page.
+        """
+        # 根据声明式分页类型注入对应参数，不触碰未配置分页的请求
+        if isinstance(self._paging, TokenPaging):
+            if cursor is not None and cursor.token is not None:
+                query[self._paging.token_param] = cursor.token
+            return
+        if isinstance(self._paging, OffsetPaging):
+            if cursor is not None and cursor.offset is not None:
+                query[self._paging.offset_param] = cursor.offset
+            else:
+                query.setdefault(self._paging.offset_param, self._paging.start_offset)
+            query.setdefault(self._paging.limit_param, self._paging.page_size)
+
+    def _next_cursor(
+        self,
+        headers: Mapping[str, str],
+        *,
+        text: str = "",
+        request: TransportRequest | None = None,
+    ) -> Cursor | None:
+        """
+        Determine the next page position from declarative paging or ``Link``.
 
         :param headers: Response headers with lower case keys.
+        :param text: Decoded response body, used by body-based paging modes.
+        :param request: Request that produced this response, used to compute
+            the next numeric offset.
         :return: Cursor pointing at the next page, or ``None``.
         """
-        # 只有 Link 头能给出下一页；其余分页范式由各自的传输负责
+        # 写请求没有翻页语义，直接返回 None
+        if request is not None and request.body is not None:
+            return None
+
+        if isinstance(self._paging, TokenPaging):
+            return self._token_cursor(text, self._paging)
+        if isinstance(self._paging, OffsetPaging):
+            return self._offset_cursor(text, self._paging, request)
+
+        # 未配置声明式分页时，沿用 Link 头分页
         link = headers.get("link")
         if not link:
             return None
@@ -657,6 +889,59 @@ class HttpTransport:
         if match is None:
             return None
         return Cursor(next_url=match.group(1))
+
+    def _token_cursor(self, text: str, paging: TokenPaging) -> Cursor | None:
+        """
+        Extract the next token cursor from a JSON response body.
+
+        :param text: Decoded JSON response text.
+        :param paging: Token paging declaration.
+        :return: Token cursor, or ``None`` when exhausted or unparsable.
+        """
+        # 解析失败不抛错：解码层会给出结构化 DecodeError，这里只负责翻页探针
+        try:
+            document = json.loads(text)
+        except ValueError:
+            return None
+        value = _walk_json(document, paging.segments)
+        if isinstance(value, str) and value:
+            return Cursor(token=value)
+        return None
+
+    def _offset_cursor(
+        self,
+        text: str,
+        paging: OffsetPaging,
+        request: TransportRequest | None,
+    ) -> Cursor | None:
+        """
+        Compute the next numeric offset cursor from a JSON response body.
+
+        :param text: Decoded JSON response text.
+        :param paging: Offset paging declaration.
+        :param request: Request carrying the offset used for this page.
+        :return: Next offset cursor when the page was full, otherwise ``None``.
+        """
+        try:
+            document = json.loads(text)
+        except ValueError:
+            return None
+        node = _walk_json(document, paging.segments)
+        if isinstance(node, (str, bytes)) or not isinstance(node, Sequence):
+            return None
+        count = len(node)
+        if count < paging.page_size:
+            return None
+
+        current_offset = paging.start_offset
+        if request is not None:
+            if request.cursor is not None and request.cursor.offset is not None:
+                current_offset = request.cursor.offset
+            else:
+                raw = request.params.get(paging.offset_param)
+                if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+                    current_offset = raw
+        return Cursor(offset=current_offset + count)
 
     def _raise_for_status(self, error: HTTPError, request: TransportRequest) -> None:
         """
@@ -668,9 +953,13 @@ class HttpTransport:
         :raises RateLimitError: For 429.
         :raises TransportError: For every other status.
         """
-        # 状态码决定错误类别：认证、限流、可重试与不可重试必须分开
+        # 状态码决定错误类别；附带截断后的响应正文片段便于快速定位 400/422 原因
         status = error.code
-        message = f"http {status} for {request.dataset!r} at {request.locator!r}"
+        snippet = _error_snippet(error)
+        suffix = f": {snippet}" if snippet else ""
+        message = (
+            f"http {status} for {request.dataset!r} at {request.locator!r}{suffix}"
+        )
         if status in (401, 403):
             raise AuthError(message, dataset=request.dataset) from error
         if status == 429:

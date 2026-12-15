@@ -1,6 +1,6 @@
 # 架构
 
-> 状态：已上线 PyPI（0.7.1 已发布；0.7.2 加固就绪）｜最后核对：2026-12-14｜对应提交：工作区未提交
+> 状态：已上线 PyPI（0.8.0 发布就绪）｜最后核对：2026-12-16｜对应提交：v0.8.0
 
 ## 1. 上下文
 
@@ -97,8 +97,8 @@ sequenceDiagram
 | 门面 | `kernel/source.py` | 请求循环、schema 强制、`provenance` | 是 | ✅ |
 | 传输 | `transport/memory.py` | 脚本化响应、故障注入、请求与关闭计数 | 内部 | ✅ |
 | 传输 | `transport/callable.py` | 函数即传输，供调用方接入自有协议 | 内部 | ✅ |
-| 传输 | `transport/http.py` | `locator` 路径模板、Link 头分页、状态码 → 错误树 | 内部 | ✅ |
-| 传输 | `transport/sql.py` | 任意 DB-API 连接、表名白名单、offset 分页 | 内部 | ✅ |
+| 传输 | `transport/http.py` | `locator` 路径模板、Link/`OffsetPaging`/`TokenPaging` 分页、状态码+响应摘要 → 错误树 | 内部（分页类在子包） | ✅ |
+| 传输 | `transport/sql.py` | 任意 DB-API 连接、`?`/`%s` 占位符、`order_by` 白名单、offset 分页 | 内部 | ✅ |
 | 解码 | `reader/records.py` | 行式映射 → 记录 | 内部 | ✅ |
 | 解码 | `reader/columns.py` | 列式映射 → 记录 | 内部 | ✅ |
 | 解码 | `reader/json.py` | 点路径下钻 | 内部 | ✅ |
@@ -123,7 +123,7 @@ sequenceDiagram
 | 鉴权方案 | `policy/schemes/*.py` | API key / Bearer / Basic / OAuth2 / HMAC | 是（子包） | ✅ |
 | 出口 | `export/frame.py` | 记录列表与 DataFrame（pandas 延迟导入） | 是（子包） | ✅ |
 | 出口 | `export/jsonl.py` | JSON Lines 渲染与落盘 | 是（子包） | ✅ |
-| 出口 | `export/mcp.py` | 目录 → MCP 工具描述（纯 dict） | 是（子包） | ✅ |
+| 出口 | `export/mcp.py` | 目录 → MCP 工具描述（纯 dict）与 `coerce_json_params` 日期边界桥接 | 是（子包） | ✅ |
 | 注册表 | `catalogs/registry.py` | 名字 → 工厂；目录与 MCP 描述的起点 | 是（子包） | ✅ |
 | 命令行 | `__main__.py` | `catalog` / `tools` / `fetch` 三个子命令 | 是 | ✅ |
 

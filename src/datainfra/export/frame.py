@@ -4,7 +4,7 @@
 # @Description: Table export: turn a batch into records or a DataFrame without
 #               making pandas a hard dependency.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
@@ -71,7 +71,21 @@ def frames(batches: Sequence[RecordBatch]) -> Any:
     if not batches:
         # 空结果是合法结果（例如休市日），返回空表而不是报错
         return pandas.DataFrame()
-    return pandas.concat([to_frame(batch) for batch in batches], ignore_index=True)
+
+    # 跨批合并前校验 schema 一致，避免不同结构的批次拼出满表 NaN
+    expected = batches[0].schema.signatures
+    for index, batch in enumerate(batches[1:], start=1):
+        if batch.schema.signatures != expected:
+            raise ExportError(
+                f"batch {index} schema {list(batch.schema.signatures)} "
+                f"does not match batch 0 schema {list(expected)}"
+            )
+
+    # 跳过空批次再 concat，避免 pandas 2.2+ 对空 DataFrame 拼接发出 FutureWarning
+    non_empty = [batch for batch in batches if not batch.is_empty]
+    if not non_empty:
+        return to_frame(batches[0])
+    return pandas.concat([to_frame(batch) for batch in non_empty], ignore_index=True)
 
 
 def _pandas() -> Any:

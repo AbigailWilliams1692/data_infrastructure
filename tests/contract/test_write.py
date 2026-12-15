@@ -4,7 +4,7 @@
 # @Description: Contract tests for the write pipeline: batching, capability
 #               checks, retry safety and the receipt that proves what landed.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-14
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
@@ -346,6 +346,22 @@ def test_unexpected_encoder_error_is_wrapped_as_write_error() -> None:
 
     with pytest.raises(WriteError, match="cannot encode rows"):
         source.write("equity.bars", [{"symbol": "AAA", "close": 1.0}], symbol="AAA")
+
+
+def test_write_enforces_non_nullable_columns() -> None:
+    """
+    Verify writing ``None`` into a ``nullable=False`` column fails pre-I/O.
+    """
+    # symbol 声明了 nullable=False，映射行与 Record 行均须在发请求前拦截
+    transport = _WriteTransport([_ack()])
+    source = _writable(transport)
+
+    with pytest.raises(ParamError, match="non-nullable column 'symbol'"):
+        source.write("equity.bars", [{"symbol": None, "close": 1.0}], symbol="AAA")
+    with pytest.raises(ParamError, match="non-nullable column 'symbol'"):
+        source.write("equity.bars", [Record(values=(None, 1.0))], symbol="AAA")
+
+    assert transport.writes == []
 
 
 def _ack() -> TransportResponse:

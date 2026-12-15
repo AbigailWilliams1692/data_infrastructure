@@ -1,7 +1,7 @@
 # 面向 Agent 的使用指南
 
 > 读者：用 `datainfra` 搭建数据平台的 AI Agent。人类向的说明见根目录 `README.md`。
-> 版本：0.7.2+｜最后核对：2026-12-14
+> 版本：0.8.x｜最后核对：2026-12-16
 >
 > 读法：§1 是全量 API 面（照抄即可，不要凭记忆猜签名）；§2 是决策表；§3 是可运行骨架；
 > §4 是会被踩的坑（先看这节，能省掉一半调试）；§5–§6 是建平台与领域建议。
@@ -76,7 +76,7 @@ WriteReceipt: dataset, mode, batches, rows_written, provenance, payload
 
 | 类 | 签名要点 | 覆盖场景 |
 |---|---|---|
-| `RestJsonSource` | `base_url`, `*, timeout, headers, datasets, records_path="$", field_map=None, transport, policies, max_steps=100` | JSON over HTTP；`records_path` 用 `$.data.items` 这种点路径 |
+| `RestJsonSource` | `base_url`, `*, timeout, headers, datasets, records_path="$", field_map=None, transport, policies, max_steps=100, paging=None` | JSON over HTTP；`records_path` 支持点路径，`paging` 支持 `OffsetPaging` / `TokenPaging` 声明式翻页 |
 | `CsvFileSource` | `root`, `*, datasets, policies, transport` | 本地 CSV，读 + 追加（`WriteSpec(APPEND)`） |
 | `SqliteSource` | `connection`（自己开的 `sqlite3.Connection`）, `*, page_size=500, policies` | Chinook 样本源（`chinook.tracks`，仅 `append`/`insert_only`）；自定义表请写 `Source` 子类 + `SqlTransport` |
 | `RssSource` | `feed_url`, `*, item_tag="item", timeout, field_map, dataset_name="news.items", ...` | RSS / Atom |
@@ -123,8 +123,8 @@ Policies(retry=RetryPolicy(max_attempts=3, backoff=Backoff()), rate_limit=TokenB
 | JSON + 标准分页（Link / 单页） | 写 `DatasetSpec`，直接用 `RestJsonSource` | 0 行 |
 | 字段名是 `t`/`c` 这类缩写 | `field_map={"ts": "t", "close": "c"}` | 0 行 |
 | 行藏在 `{"data": {"items": []}}` | `records_path="$.data.items"` | 0 行 |
-| **offset / skip 分页** | 覆写 `plan()`，每页一个 `Step(params={"offset": ...})`（§3.3） | ~10 行 |
-| 下一页 token 在**响应正文**里 | 包一层 transport 翻译成查询参数（§3.4） | ~30 行 |
+| **offset / skip 分页** | 传 `paging=OffsetPaging(offset_param="offset", limit_param="length", page_size=500, records_path="$.response.data")`（§3.3） | 0 行 |
+| 下一页 token 在**响应正文**里 | 传 `paging=TokenPaging(token_param="cursor", token_path="$.next_cursor")`（§3.4） | 0 行 |
 | 请求要签名（HMAC） | 写 `signer` 传给 `HttpTransport(signer=...)` | ~20 行 |
 | 非 HTTP（DB / 文件 / S3） | `SqliteSource`、`CsvFileSource`，或自己实现 `Transport` | 视情况 |
 | 新协议（gRPC / WebSocket / SDK） | 实现 `Transport` 端口（`send` / `close` / `capabilities`） | ~60 行 |
@@ -182,59 +182,46 @@ policies = Policies(
 source = RestJsonSource("https://api.example.com/v1", datasets=(SPEC,), policies=policies)
 ```
 
-### 3.3 offset 分页（页数已知 / 时间窗切片）
+### 3.3 offset 分页（`0.8.0` 声明式，零胶水代码）
 
 ```python
-from datainfra import Plan, Step
 from datainfra.sources import RestJsonSource
+from datainfra.transport import OffsetPaging
 
-class OffsetPaged(RestJsonSource):
-    """每页一个 Step：offset 显式写进 params，内核不需要猜参数名。"""
-
-    def __init__(self, pages: int, page_size: int, **kwargs) -> None:
-        super().__init__(records_path="$.response.data", **kwargs)
-        self._pages = pages
-        self._page_size = page_size
-
-    def plan(self, query, spec) -> Plan:
-        return Plan(steps=tuple(
-            Step(index=i, params={"offset": i * self._page_size, "length": self._page_size})
-            for i in range(self._pages)
-        ))
+# EIA / FRED 等 offset 分页 API：直接声明参数名、页大小与数据路径即可自动翻完所有页
+source = RestJsonSource(
+    "https://api.eia.gov/v2",
+    datasets=(EIA_SPEC,),
+    records_path="$.response.data",
+    paging=OffsetPaging(
+        offset_param="offset",
+        limit_param="length",
+        page_size=500,
+        records_path="$.response.data",
+    ),
+)
 ```
 
-实测：3 页 × 2 行 → 3 次请求（offset 0/2/4）、6 行、`physical_requests=3`。
-时间序列更稳的做法是**按日期窗切片**（`{"start": ..., "end": ...}`），这样每步都是幂等的，
-重跑不会错位。
+时间序列更稳的做法也可以**按日期窗切片**（覆写 `plan()` 发多个 `Step(params={"start": ..., "end": ...})`），每步独立幂等。
 
-> `Cursor(offset=...)` 不要交给 `HttpTransport`：它只消费 `next_url`，遇到 offset 会**直接报错**
-> （静默忽略会变成「反复取第一页」）。SQL 传输则原生支持 offset。
+> 未传 `paging=OffsetPaging(...)` 时，`HttpTransport` 仍拒绝裸 `Cursor(offset=...)`（防止静默重复第一页）。SQL 传输原生支持 offset 并可通过 `order_by` 固定排序。
 
-### 3.4 正文游标：包一层 transport
-
-服务端把下一页 token 放在**响应体**里，而端口只认 `TransportResponse.cursor`——这是传输层的事，
-内核一行不改。完整可运行例子见 `examples/07_vendor_source/`。
+### 3.4 正文游标分页（`0.8.0` 声明式，零胶水代码）
 
 ```python
-class BodyCursorTransport:
-    """把响应体里的 next 翻译成端口游标，再清空它。"""
+from datainfra.sources import RestJsonSource
+from datainfra.transport import TokenPaging
 
-    capabilities = TransportCapabilities()
-
-    def __init__(self, inner) -> None:
-        self._inner = inner
-
-    def send(self, request):
-        response = self._inner.send(request)
-        next_token = json.loads(response.payload).get("next")
-        return replace(response, cursor=Cursor(token=next_token) if next_token else None)
-
-    def close(self) -> None:
-        self._inner.close()
+# Notion / Stripe / Polygon 等正文游标 API：声明令牌路径与请求参数名即可自动续页
+source = RestJsonSource(
+    "https://api.example.com/v1",
+    datasets=(SPEC,),
+    records_path="$.items",
+    paging=TokenPaging(token_param="cursor", token_path="$.next_cursor"),
+)
 ```
 
-拿到 `Cursor(token=...)` 后，在**你的**传输里把它换成查询参数并 `cursor=None` 再往下传——
-否则内层 HTTP 传输会因为「无法表达 token 游标」而拒绝。
+如需处理更复杂的非 JSON 或 POST 翻页协议，仍可包一层自定义 `Transport`（完整示例见 `examples/07_vendor_source/`）。
 
 ### 3.5 写入（SQLite 为例）
 
@@ -279,7 +266,7 @@ datainfra --module my_platform.registry fetch \
 `registry_tool_specs(registry)`（单源用 `tool_specs(source.catalog())`）直接产出可以被 LLM 当函数调用的描述——**这是把源接进 Agent 的最短路径**，
 不要另写一套 schema。
 
-> 注意（`0.7.2`）：CLI `--params` 经 `json.loads()` 解析，目前暂不把字符串自动转成 `date`/`datetime`（计划在 `0.8.0` 补 JSON 边界反序列化桥接）；若数据集含 `DATE`/`DATETIME` 参数，当前请从 Python 代码调用。
+> `0.8.0` 起：CLI `--params` 会自动经 `datainfra.export.coerce_json_params(spec, params)` 把声明为 `DATE`/`DATETIME` 的 ISO 8601 字符串解析成 `date`/`datetime`；自建 MCP 宿主也可直接复用该函数。
 
 ## 4. 陷阱（按踩坑频率排序）
 

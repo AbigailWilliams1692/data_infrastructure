@@ -4,18 +4,20 @@
 # @Description: Turn a catalog into MCP tool descriptions: plain dictionaries,
 #               so this module never depends on any MCP SDK.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-14
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
 # Import Libraries
 ################################################################################
 # Standard Libraries
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Any, Final
 
 # Local Modules
 from datainfra.contract.dataset import DatasetSpec, ParamSpec
+from datainfra.contract.errors import ParamError
 from datainfra.contract.records import FieldType
 
 if TYPE_CHECKING:
@@ -99,6 +101,52 @@ def _param_schema(param: ParamSpec) -> dict[str, Any]:
     if param.description:
         schema["description"] = param.description
     return schema
+
+
+def coerce_json_params(spec: DatasetSpec, raw: Mapping[str, Any]) -> dict[str, Any]:
+    """
+    Parse ISO 8601 strings for ``DATE`` and ``DATETIME`` JSON parameters.
+
+    JSON payloads from CLI flags or MCP tool calls cannot carry native Python
+    ``date`` or ``datetime`` objects, while :meth:`DatasetSpec.validate_params`
+    deliberately rejects strings for Python callers. Calling this helper at the
+    JSON boundary bridges the two without relaxing the contract.
+
+    :param spec: Dataset declaration supplying parameter types.
+    :param raw: Raw mapping decoded from JSON.
+    :return: Copy of ``raw`` with declared ISO date/datetime strings parsed.
+    :raises ParamError: If a declared date/datetime string is malformed or naive.
+    """
+    # 只转换声明为 DATE/DATETIME 的字符串参数，其余原样交由 validate_params 校验
+    converted = dict(raw)
+    for param in spec.params:
+        if param.name not in converted:
+            continue
+        value = converted[param.name]
+        if not isinstance(value, str):
+            continue
+        if param.type is FieldType.DATE:
+            try:
+                converted[param.name] = date.fromisoformat(value)
+            except ValueError as error:
+                raise ParamError(
+                    f"parameter {param.name!r} expects ISO date (YYYY-MM-DD), "
+                    f"got {value!r}"
+                ) from error
+        elif param.type is FieldType.DATETIME:
+            try:
+                parsed = datetime.fromisoformat(value)
+            except ValueError as error:
+                raise ParamError(
+                    f"parameter {param.name!r} expects ISO datetime, got {value!r}"
+                ) from error
+            if parsed.tzinfo is None:
+                raise ParamError(
+                    f"parameter {param.name!r} expects timezone-aware ISO datetime, "
+                    f"got {value!r}"
+                )
+            converted[param.name] = parsed
+    return converted
 
 
 def registry_tool_specs(registry: "SourceRegistry") -> list[dict[str, Any]]:

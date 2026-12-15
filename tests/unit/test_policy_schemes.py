@@ -5,7 +5,7 @@
 #               scheme must turn configuration into the exact credential
 #               shape its provider expects.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
@@ -132,6 +132,19 @@ def test_hmac_signature_is_order_insensitive_on_query() -> None:
     assert first["Authorization"] == second["Authorization"]
 
 
+def test_hmac_signature_distinguishes_encoded_ampersand_in_query() -> None:
+    """
+    Verify percent-encoded query separators cannot collide during canonicalization.
+    """
+    # 规范化必须重编码查询串，避免 ?a=1%26b=2 与 ?a=1&b=2 算出相同签名
+    signer = HmacSignature(Secret("key"), key_id="kid", clock=lambda: FIXED_TIME)
+
+    encoded = signer(_view(url="https://api.example/p?a=1%26b=2"))
+    split = signer(_view(url="https://api.example/p?a=1&b=2"))
+
+    assert encoded["Authorization"] != split["Authorization"]
+
+
 def test_oauth2_posts_the_client_credentials_grant() -> None:
     """
     Verify the token request carries the fields RFC 6749 requires.
@@ -179,6 +192,36 @@ def test_oauth2_requires_a_token_client() -> None:
     # 缺客户端是装配错误，必须在发出任何请求之前暴露
     with pytest.raises(SpecError):
         _oauth2(_RecordingClient()).authenticate(None)
+
+
+def test_oauth2_supports_client_secret_basic_and_rejects_invalid_expires_in() -> None:
+    """
+    Verify ``auth_method="basic"`` sends HTTP Basic and drops invalid lifetimes.
+    """
+    # client_secret_basic 通过 Authorization 头送凭据，表单不再携带 client_secret
+    client = _RecordingClient(payload={"access_token": "tok", "expires_in": "nan"})
+    scheme = OAuth2ClientCredentials(
+        token_url="https://auth.example.invalid/token",
+        client_id="cid",
+        client_secret=Secret("csecret"),
+        auth_method="basic",
+    )
+
+    result = scheme.authenticate(client)
+
+    assert client.form == {"grant_type": "client_credentials"}
+    assert client.headers is not None
+    encoded = client.headers["Authorization"].removeprefix("Basic ")
+    assert base64.b64decode(encoded).decode("utf-8") == "cid:csecret"
+    assert result.expires_in is None
+
+    with pytest.raises(SpecError, match="auth_method"):
+        OAuth2ClientCredentials(
+            token_url="https://auth.example.invalid/token",
+            client_id="cid",
+            client_secret=Secret("csecret"),
+            auth_method="unknown",
+        )
 
 
 def _view(
@@ -241,19 +284,28 @@ class _RecordingClient:
             else {"access_token": "issued", "expires_in": expires_in}
         )
         self.form: Mapping[str, str] | None = None
+        self.headers: Mapping[str, str] | None = None
         self.clock = lambda: FIXED_TIME
 
     ############################################################################
     # Core Instance Methods
     ############################################################################
-    def post_form(self, url: str, form: Mapping[str, str]) -> Mapping[str, Any]:
+    def post_form(
+        self,
+        url: str,
+        form: Mapping[str, str],
+        *,
+        headers: Mapping[str, str] | None = None,
+    ) -> Mapping[str, Any]:
         """
-        Record the form and return the scripted payload.
+        Record the form and optional headers and return the scripted payload.
 
         :param url: Token endpoint URL, unused.
         :param form: Form fields sent by the scheme.
+        :param headers: Optional extra headers sent by the scheme.
         :return: Scripted response body.
         """
-        # 记录表单是断言字段名的唯一途径
+        # 记录表单与头是断言 RFC 6749 字段与 Basic 认证的唯一途径
         self.form = dict(form)
+        self.headers = dict(headers) if headers is not None else None
         return self.payload

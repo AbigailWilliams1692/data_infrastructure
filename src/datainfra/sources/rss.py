@@ -3,7 +3,7 @@
 # @File Path: src/datainfra/sources/rss.py
 # @Description: RSS / Atom feed source: single request, XML items.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
@@ -71,7 +71,7 @@ class RssSource(Source):
         feed_url: str,
         *,
         item_tag: str = "item",
-        timeout: float = 30.0,
+        timeout: float | None = None,
         field_map: Mapping[str, str] | None = None,
         dataset_name: str = DEFAULT_DATASET_NAME,
         transport: Transport | None = None,
@@ -82,7 +82,8 @@ class RssSource(Source):
 
         :param feed_url: Absolute feed URL; used as the dataset locator.
         :param item_tag: Item element name, ``item`` for RSS, ``entry`` for Atom.
-        :param timeout: Per-request timeout in seconds.
+        :param timeout: Per-request timeout in seconds; defaults to
+            ``spec.default_timeout``.
         :param field_map: Column name mapped to child tag name.
         :param dataset_name: Dataset name exposed by the catalog.
         :param transport: Transport to inject instead of building an HTTP one.
@@ -97,13 +98,14 @@ class RssSource(Source):
             description=f"Items of the feed {feed_url}.",
         )
 
-        # 空 base_url：locator 自带完整 URL，不需要前缀
+        # 空 base_url：locator 自带完整 URL，不需要前缀；缺省超时取自 SourceSpec
         injected = transport is not None
+        effective_timeout = self.spec.default_timeout if timeout is None else timeout
         super().__init__(
             transport=(
                 transport
                 if transport is not None
-                else HttpTransport("", timeout=timeout)
+                else HttpTransport("", timeout=effective_timeout)
             ),
             reader=XmlReader(
                 item_tag=item_tag,

@@ -4,7 +4,7 @@
 # @Description: Terminal layer: render results as frames, JSON Lines or MCP
 #               tool descriptions. Nothing depends on this package.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
@@ -14,7 +14,13 @@
 from datainfra.contract.records import register_exporter
 from datainfra.export.frame import frames, to_frame, to_records
 from datainfra.export.jsonl import to_json, to_jsonl, write_jsonl
-from datainfra.export.mcp import registry_tool_specs, tool_name, tool_spec, tool_specs
+from datainfra.export.mcp import (
+    coerce_json_params,
+    registry_tool_specs,
+    tool_name,
+    tool_spec,
+    tool_specs,
+)
 
 ################################################################################
 # Module Constants
@@ -27,6 +33,7 @@ register_exporter("jsonl", to_jsonl)
 register_exporter("json", to_json)
 
 __all__ = [
+    "coerce_json_params",
     "frames",
     "registry_tool_specs",
     "to_frame",
