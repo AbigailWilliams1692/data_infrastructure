@@ -3,11 +3,11 @@
 # @File Path: src/datainfra/_version.py
 # @Description: Single source of truth for the package version.
 # @Creation Date: 2026-12-01
-# @Last Update: 2026-12-01
+# @Last Update: 2026-12-16
 ################################################################################
 
 ################################################################################
 # Module Constants
 ################################################################################
 # 版本只在这里改一次；pyproject 通过 setuptools.dynamic 读取，避免两处漂移
-__version__ = "0.7.1"
+__version__ = "0.7.2"

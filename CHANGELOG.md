@@ -5,6 +5,45 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.2] - 2026-12-16
+
+0.7.1 全量复审后的第一批修复与安全加固（详情见 `docs/notes/review-0.7.1.md`）。
+
+### Fixed
+
+- 多批 `WriteMode.REPLACE` 写入不再静默覆盖前批数据：`Source.write()` 在 `batches > 1`
+  时于发请求前直接抛 `SpecError`，提示调大 `max_batch_rows` 以单批原子替换。
+- 多批写入携带 `idempotency_key` 时按 `<key>:<index>` 为每批派生独立幂等键，避免第 2..N 批
+  被服务端视为首批重放而丢弃；同时补齐 `step=index` 与 `provenance.params`。
+- `Source.write()` 补齐与读路径对称的 401 单次令牌续期（续期时保留 `Idempotency-Key` 头），
+  并将编码器抛出的非本库异常收敛为 `WriteError`。
+- `HttpTransport` 改为先序列化载荷再调用 `signer`，修复 `HmacSignature` + `Source.write()`
+  在 `RequestView.body` 上报 `TypeError` 且 `Content-Type` 缺席签名视图的问题。
+- `HttpTransport` 合并查询串改为 `urlsplit`/`parse_qsl`/`urlunsplit`，修复 `next_url` 自带
+  `?page=2` 又叠加 `ApiKey(query_param=...)` 时拼出双 `?` 的缺陷。
+- `CsvReader` 整数解析改为直接 `int(text)`（不再静默截断 `"1.9"` 或丢失 64 位整数精度），
+  补齐 0 行表头校验、多余列拒绝、时区校验与 `FieldType.JSON` 解析。
+- `CsvTransport` 补齐 `FieldType.JSON`（`dict`/`list`）标准 JSON 渲染、`_replace` 失败时清理
+  `.tmp` 文件，以及既有文件缺少末尾换行时追加前自动补换行。
+- `XmlReader` 兼容 Atom 自闭合 `<link rel="alternate" href="..."/>`。
+- `JsonReader` 在构造期严格校验 `records_path`（拒绝 `"$foo"`、`"$.a..b"` 等畸形路径，抛 `SpecError`）。
+- CLI (`__main__.py`) 与 `SourceRegistry.describe()` / `registry_tool_specs()` 统一用 `with source:`
+  释放源；CLI 收口无效 `--params` JSON 与工厂返回非 `SourceRegistry` 的 `TypeError`。
+- 修正 `docs/notes/for-agents.md` 中 7 处与代码不符的 API 描述及骨架代码，并同步更新 `docs/` 全部文档。
+
+### Changed
+
+- `CsvReader` 默认仅将空串 `""` 视为 `None`；`"NA"`、`"null"`、`"none"` 等按普通文本原样保留给
+  下游清洗，并新增可选 `null_tokens` 参数按需配置。
+- `HttpTransport` 与 `UrllibTokenClient` 新增可选 `proxies` 参数（传 `{}` 可显式绕过系统代理）。
+
+### Security
+
+- `UrllibTokenClient._check_token_url` 先校验协议族仅允许 `http/https` 再判回环，阻断
+  `file://localhost/...` 绕过；同时为令牌请求加入同源/禁降级重定向处理器。
+- `HttpTransport._render_locator` 对路径模板参数做百分号编码，防止 `/`、`?`、`#`、`..` 注入；
+  `_check_next_url` 补齐端口同源校验与 `https→http` 降级拒绝。
+
 ## [0.7.1] - 2026-12-03
 
 一个补丁版本，只有一处行为收紧，其余是文档。

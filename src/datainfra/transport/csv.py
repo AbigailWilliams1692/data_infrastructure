@@ -4,7 +4,7 @@
 # @Description: CSV file transport: reads raw text for the CSV reader, and
 #               writes columnar payloads as rows, header included only once.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-14
 ################################################################################
 
 ################################################################################
@@ -13,6 +13,7 @@
 # Standard Libraries
 import csv
 import io
+import json
 import os
 import tempfile
 from collections.abc import Mapping, Sequence
@@ -239,6 +240,9 @@ class CsvTransport(FileTransport):
             return value.isoformat()
         if isinstance(value, bool):
             return "true" if value else "false"
+        # JSON 嵌套值按标准 JSON 编码，读侧 json.loads 才保证往返一致
+        if isinstance(value, (dict, list)):
+            return json.dumps(value, ensure_ascii=False)
 
         # 防护只对字符串生效：数值 -1.5 的开头也是 "-"，但它不是公式
         if isinstance(value, str):
@@ -257,8 +261,10 @@ class CsvTransport(FileTransport):
         :raises TransportError: If the file cannot be opened or written.
         """
         try:
+            # 既有文件末尾缺换行时先补一行，避免新行黏在最后一行末尾破坏两行数据
+            prefix = LINE_TERMINATOR if self._needs_leading_newline(path) else ""
             with path.open("a", encoding=self._encoding, newline="") as handle:
-                handle.write(text)
+                handle.write(f"{prefix}{text}")
         except OSError as error:
             message = f"cannot append to {path.name!r}: {error}"
             raise TransportError(message, dataset=dataset, retryable=False) from error
@@ -273,6 +279,7 @@ class CsvTransport(FileTransport):
         :raises TransportError: If the temporary file or the swap fails.
         """
         # 先写同目录的临时文件再 os.replace：跨文件系统替换不是原子的
+        temporary: str | None = None
         try:
             handle, temporary = tempfile.mkstemp(
                 dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
@@ -280,9 +287,28 @@ class CsvTransport(FileTransport):
             with os.fdopen(handle, "w", encoding=self._encoding, newline="") as stream:
                 stream.write(text)
             os.replace(temporary, path)
+            temporary = None
         except OSError as error:
             message = f"cannot replace {path.name!r}: {error}"
             raise TransportError(message, dataset=dataset, retryable=False) from error
+        finally:
+            # 写盘或替换失败时清理临时文件，避免目录残留 .tmp 垃圾
+            if temporary is not None:
+                Path(temporary).unlink(missing_ok=True)
+
+    def _needs_leading_newline(self, path: Path) -> bool:
+        """
+        Tell whether an existing non-empty file lacks a trailing newline.
+
+        :param path: Target file path.
+        :return: ``True`` when the file is non-empty and lacks a trailing newline.
+        """
+        # 只读最后一个字节即可判断，不需要把整个大文件读进内存
+        if not path.exists() or path.stat().st_size == 0:
+            return False
+        with path.open("rb") as handle:
+            handle.seek(-1, os.SEEK_END)
+            return handle.read(1) != b"\n"
 
     def _ensure_parent(self, path: Path, relative: str, dataset: str) -> None:
         """

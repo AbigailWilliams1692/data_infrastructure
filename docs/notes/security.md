@@ -1,6 +1,6 @@
 # 安全基线
 
-> 状态：生效｜最后核对：2026-12-02｜适用版本：0.7.x
+> 状态：生效｜最后核对：2026-12-14｜适用版本：0.7.x
 > 本文记录**当前生效的控制**与**已接受的风险**。改动其中任何一条，都要同时改这里和对应的测试。
 
 `datainfra` 是库，不是服务：它不监听端口、不做认证、不存数据。威胁模型因此集中在三处——
@@ -12,13 +12,14 @@
 
 | 边界 | 攻击者能控制什么 | 控制在哪 | 测试在哪 |
 | --- | --- | --- | --- |
-| 分页地址 | 响应里的 `Link` 头（`next_url`） | `http.py::_check_next_url`：只允许 http/https；拒绝 URL 内 userinfo；拒绝跨主机 | `test_http_guards.py`（4 例） |
-| 重定向 | 302/307 的目标地址 | `_SameHostRedirectHandler`：跨主机拒绝；https→http 降级拒绝；非 http(s) 拒绝 | 同上（3 例） |
-| 凭据传输 | 调用方把源指向 http | `_check_cleartext`：带凭据的请求禁止走非回环 http；头部与查询串两条通道都查 | 同上（3 例） |
+| 分页地址 | 响应里的 `Link` 头（`next_url`） | `http.py::_check_next_url`：只允许 http/https；拒绝 URL 内 userinfo；复用 `_same_host()` 拒绝跨主机与跨端口；拒绝 https→http 降级 | `test_http_guards.py`（6 例） |
+| 路径模板参数 | 业务参数含 `/`、`?`、`#`、`..` | `http.py::_render_locator`：占位符值统一 `quote(str(val), safe="")` 百分号编码，防止路径穿越与查询串注入 | `test_transports.py`（1 例） |
+| 重定向 | 302/307 的目标地址 | `_SameHostRedirectHandler`：跨主机/跨端口拒绝；https→http 降级拒绝；非 http(s) 拒绝 | `test_http_guards.py`（3 例） |
+| 凭据传输 | 调用方把源指向 http | `_check_cleartext`：带凭据的请求禁止走非回环 http；头部与合并后的最终查询串两条通道都查 | `test_http_guards.py`（4 例） |
 | 日志与错误消息 | 参数里带 token 的 URL | `_printable_url` 抹掉查询串；`Secret` 的 `repr`/`str` 都是掩码，明文只有 `reveal()` | `test_policy_engine.py`、`test_records.py` |
 | SQL | 表名**与过滤参数名** | 两者都过标识符白名单（正则以 `\Z` 收尾）+ 值全部参数绑定；失败回滚 | `test_transports.py`（2 例）、`test_sqlite_pipeline.py` |
 | 本地文件 | 数据集 `locator` | `resolve()` 后必须仍在根目录内；`..` 与绝对路径都拒 | `test_csv_transport.py`、`test_file_pipeline.py` |
-| 令牌端点 | 方案配置的 `token_url` | 非 https 且非回环一律拒绝——那一次请求交出的是长期密钥 | `test_policy_engine.py`（2 例） |
+| 令牌端点 | 方案配置的 `token_url` 与 302 重定向 | `token_client.py`：先强制协议仅允许 `http/https`（拦 `file://localhost`），再要求非回环必须 https；`_SameOriginRedirectHandler` 拒跨主机/跨端口/降级重定向 | `test_policy_engine.py`（4 例） |
 | XML 载荷 | 远端返回的 XML 文本 | 含 `DOCTYPE` 即拒：实体扩展是 billion laughs 的入口，feed 从不需要它 | `test_reader_guards.py`（2 例） |
 | 代码执行 | — | 全库无 `eval` / `exec` / `pickle` / `subprocess` / shell | 全量 grep（CI 无自动化，见 §4） |
 
@@ -55,5 +56,6 @@
 ## 5. 复审记录
 
 - 0.7 发布前复审：`docs/notes/review-0.7.md`（发现 3 个问题已修，其中 CSV 公式注入即本文件 R2 的由来）。
+- 0.7.1 全量复审：`docs/notes/review-0.7.1.md`（发现并修复 `token_client.py` 协议绕过与重定向缺口、`http.py` 路径参数编码与 `next_url` 端口/降级守卫，详见 0.7.2 变更）。
 - 本次复审的**范围**：`src/` 全量、`scripts/` 两道门禁、`examples/`、仓库与 CI 配置。
   **不是**合规意义上的渗透测试：没有构造恶意服务端做端到端验证，没有审计第三方工具链。

@@ -5,7 +5,7 @@
 #               one-way layer dependencies, and change-shape
 #               classification of a git diff.
 # @Creation Date: 2026-12-01
-# @Last Update: 2026-12-01
+# @Last Update: 2026-12-14
 ################################################################################
 
 ################################################################################
@@ -64,7 +64,6 @@ EXIT_VIOLATIONS: Final[int] = 1
 EXIT_AXIS_WITHOUT_ADR: Final[int] = 3
 
 KERNEL_PREFIX: Final[str] = f"src/{PACKAGE}/kernel/"
-EXECUTE_MARKER: Final[str] = "_execute"
 
 
 ################################################################################

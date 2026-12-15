@@ -4,7 +4,7 @@
 # @Description: Name to factory registry, so callers and tooling can ask for a
 #               source by name without importing every module themselves.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-14
 ################################################################################
 
 ################################################################################
@@ -112,21 +112,22 @@ class SourceRegistry:
         # 目录是公共产物：CLI、MCP 导出与自检都从这一份结构出发
         described: list[dict[str, Any]] = []
         for name, source in self.sources().items():
-            described.append(
-                {
-                    "name": name,
-                    "id": source.spec.id,
-                    "description": source.spec.description,
-                    "datasets": [
-                        {
-                            "name": spec.name,
-                            "kind": spec.kind.value,
-                            "description": spec.description,
-                            "params": [param.name for param in spec.params],
-                            "writable": spec.write is not None,
-                        }
-                        for spec in source.catalog()
-                    ],
-                }
-            )
+            with source:
+                described.append(
+                    {
+                        "name": name,
+                        "id": source.spec.id,
+                        "description": source.spec.description,
+                        "datasets": [
+                            {
+                                "name": spec.name,
+                                "kind": spec.kind.value,
+                                "description": spec.description,
+                                "params": [param.name for param in spec.params],
+                                "writable": spec.write is not None,
+                            }
+                            for spec in source.catalog()
+                        ],
+                    }
+                )
         return described

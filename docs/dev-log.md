@@ -1,8 +1,24 @@
 # 开发记录
 
-> 状态：可用｜最后核对：2026-12-02｜对应提交：未提交
+> 状态：生效｜最后核对：2026-12-14｜对应提交：工作区未提交
 
 > 一条记录 = 一次合并的变更。倒序排列，最新在最上。六项必填：变更、为什么、影响面、验证、文档、遗留。
+
+## 2026-12-14 · fix(0.7.2): 0.7.1 全量复审第一批（P0/P1 加固、测试隔离与文档纠偏）
+
+- **变更**：
+  - `kernel/source.py`：拒绝多批 `WriteMode.REPLACE`（抛 `SpecError` 防静默覆盖）；多批写入按 `<key>:<index>` 派生 `Idempotency-Key`；抽 `_dispatch_with_refresh()` 让写路径同样支持 401 单次续期并保留 `Idempotency-Key`；写路径补齐 `provenance.params`、`step=index` 与 `_encode()` 异常收敛为 `WriteError`。
+  - `transport/http.py`：将 `_serialize_body()` 提前到签名之前，修通 `HmacSignature` + `Source.write()`；新增 `_merge_query()` 消除 `next_url` + 查询串凭据的双 `?`；`_render_locator()` 对路径参数做百分号编码；`_check_next_url()` 补端口与 `https→http` 降级校验；新增可选 `proxies` 参数。
+  - `policy/engine/token_client.py`：先校验协议仅允许 `http/https`（堵住 `file://localhost` 绕过），并加 `_SameOriginRedirectHandler` 与可选 `proxies`。
+  - `reader/csv.py` & `transport/csv.py`：仅空串 `""` 视为 `None`（`"NA"`/`"null"` 原样留给下游清洗，并支持可选 `null_tokens`）；整数改 `int(text)` 保 64 位精度且拒小数；补 0 行表头与多余列校验、JSON 双向往返、`_replace` 失败清理 `.tmp`、`_append` 缺尾随换行补齐。
+  - `reader/xml.py` & `reader/json.py`：`XmlReader` 兼容 Atom `<link href="..."/>`；`JsonReader` 在构造期严格校验 `records_path` 抛 `SpecError`。
+  - `__main__.py`、`catalogs/registry.py`、`export/mcp.py`：统一 `with source:` 释放资源，CLI 收口 `TypeError` / `JSONDecodeError` / 非对象 `--params`。
+  - 工程卫生：删死代码 `tests/contract/fakes.py`；`mechanisms.json` 补登 `transport:file` 与 `transport:sdk`（17 机制 24 见证）；清 `scripts/check_imports.py` 死常量 `EXECUTE_MARKER`；修 `examples/07_vendor_source/acme/transport.py` 透传 `capabilities`；全部回环 HTTP 测试传 `proxies={}` 并关闭所有 SQLite 测试连接。
+- **为什么**：0.7.1 全仓体检暴露出 6 项 P0（数据静默覆盖、多批幂等键冲突、HMAC 写路径必崩、双问号 URL、令牌端点协议绕过、路径参数未编码）、若干 P1 精度/边界缺陷，以及 `for-agents.md` 中 7 处会导致 Agent 照抄报错的漂移。按两批方案（Batch 1 = `0.7.2` 修复，Batch 2 = `0.8.0` 升级）先行落地全部无破坏性修复。
+- **影响面**：两处行为收紧均属安全/防损护栏——多批 `REPLACE` 现直接报 `SpecError`（此前静默丢数据）；`CsvReader` 对 `STRING` 列不再默认把 `"NA"`/`"null"` 转为 `None`（仅 `""` 为 `None`）。其余全为向后兼容修复与可选参数增强。
+- **验证**：六道门全绿——`check_imports` 60 模块 0 违规；`check_composition` 17 机制 24 见证 0 违规；`check_style` 0 ERROR / 0 WARN；`ruff format --check` & `ruff check` 全过；`mypy --strict` 73 文件 0 错；`pytest -q --cov` **308 passed / 89.47%**（在开启 `HTTP_PROXY` 环境下零失败、SQLite `ResourceWarning` 归零）。
+- **文档**：归档 `docs/notes/review-0.7.1.md`；修正 `docs/notes/for-agents.md` 7 处错误；同步更新 `docs/README.md`、`docs/architecture.md`、`docs/tech-debt.md`、`docs/notes/security.md`、`CHANGELOG.md`（`0.7.2 - 未发布`）与本文件（并删去重复的 `0.7.0` 条目）。
+- **遗留**：Batch 2（`0.8.0`）待实施项已记入 `docs/notes/review-0.7.1.md` 与 `docs/tech-debt.md`（CLI/MCP ISO 日期桥接、`SqlTransport` 多方言占位符与 `ORDER BY`、`Field.nullable=False` 读写强制校验、策略与 SDK 细节增强；`#42/#38` 声明式 HTTP 分页待确认）。
 
 ## 2026-12-03 · release: 0.7.1
 
@@ -38,23 +54,6 @@
 - **验证**：`pytest -q --cov` 282 passed / 88.9%；`check_imports` 60 模块 0 违规；
   `check_composition` 15 机制 20 见证 0 违规；ruff / mypy strict 全过；offset 配方本地实跑通过。
 - **遗留**：offset 仍非一等能力（#42）；指南里的 EIA 端点细节需在接入时按当时文档核对。
-
-## 2026-12-03 · release: 0.7.0 已上线 PyPI
-
-- **结果**：`datainfra 0.7.0` 在 PyPI 上生效（wheel 139 KB / sdist 105 KB，15:31 上传），
-  `Publish` 工作流的 guard / build / publish 三个作业全绿。首发被拒的根因是 publisher 挂在
-  `data-infrastructure`（仓库名）下而发行包叫 `datainfra`，改配 pending publisher 后重跑成功。
-- **隔离安装验证**（临时 venv，验完即删，不触碰开发环境）：wheel 与 sdist 两条路径都 exit 0；
-  `pip list` 只有 `datainfra`（零运行时依赖）；`import datainfra` 后 pandas 不在 `sys.modules`；
-  `datainfra --help` 正常；`py.typed` 随包；用装好的包读一份 CSV 得 2 行且 `to_json` /
-  `to_jsonl` 可用。
-- **来源证明**：PyPI integrity API 返回 attestation bundle，publisher 记录为
-  `GitHub AbigailWilliams1692/data_infrastructure publish.yml`——「这个文件由哪次工作流产出」
-  可被第三方验证。
-- **影响**：0.7.0 在 PyPI 上不可覆盖，任何改动都必须发新版本；发布不需要人工点网页，
-  推 `v*` 标签即触发。
-- **遗留**：`data-infrastructure` 空项目仍挂在账户下；重跑历史运行时用的是标签处的 workflow，
-  因此「回显上传名」的预检从 0.8.0 起才生效。
 
 ## 2026-12-03 · release: 0.7.0 已上线 PyPI
 

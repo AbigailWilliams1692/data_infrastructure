@@ -4,7 +4,7 @@
 # @Description: The source facade: resolves a dataset name, builds a
 #               plan, drives the loop and enforces the envelope.
 # @Creation Date: 2026-12-01
-# @Last Update: 2026-12-01
+# @Last Update: 2026-12-14
 ################################################################################
 
 ################################################################################
@@ -31,6 +31,7 @@ from datainfra.contract.errors import (
     SchemaMismatchError,
     SpecError,
     TransportError,
+    WriteError,
 )
 from datainfra.contract.ports import (
     RETRY_OWNER_KERNEL,
@@ -47,7 +48,7 @@ from datainfra.contract.ports import (
 from datainfra.contract.provenance import Provenance
 from datainfra.contract.query import Query
 from datainfra.contract.records import DecodedPage, Record, RecordBatch
-from datainfra.contract.write import WriteReceipt, WriteSpec
+from datainfra.contract.write import WriteMode, WriteReceipt, WriteSpec
 from datainfra.kernel.catalog import Catalog
 from datainfra.kernel.plan import Plan, Step
 
@@ -322,6 +323,15 @@ class Source:
         allow_retry = declaration.mode.idempotent or idempotency_key is not None
         size = declaration.max_batch_rows
         batches = declaration.batches_for(len(records))
+        # REPLACE 是整表或整区间原子替换：拆成多批会让后一批覆盖前一批，静默丢数据
+        if declaration.mode is WriteMode.REPLACE and batches > 1:
+            message = (
+                f"{spec.name!r} uses REPLACE mode and cannot span {batches} batches "
+                f"({len(records)} rows > max_batch_rows={size}); raise "
+                "max_batch_rows to replace atomically in one batch"
+            )
+            raise SpecError(message, source=self.spec.id, dataset=spec.name)
+
         waits: list[float] = []
         written = 0
         sent = 0
@@ -332,12 +342,18 @@ class Source:
 
         for index in range(batches):
             chunk = records[index * size : (index + 1) * size]
-            body = self._encoder.encode(chunk, spec)
+            body = self._encode(chunk, spec)
+            # 多批写入必须按批派生幂等键，否则后续批次会被服务端当成首批重放而丢弃
+            batch_key = (
+                None
+                if idempotency_key is None
+                else (idempotency_key if batches == 1 else f"{idempotency_key}:{index}")
+            )
             request = self._build_write_request(
-                query, spec, declaration, body, idempotency_key
+                query, spec, declaration, body, batch_key, step=index
             )
             try:
-                response, stats = self._dispatch(
+                response, stats = self._dispatch_with_refresh(
                     request, waits, allow_retry=allow_retry
                 )
             except DataInfraError as error:
@@ -356,6 +372,7 @@ class Source:
                     retries,
                     owner,
                     waits,
+                    query.params,
                 )
                 message = f"write failed after {written} rows: {error}"
                 raise PartialWriteError(
@@ -386,6 +403,7 @@ class Source:
             retries,
             owner,
             waits,
+            query.params,
         )
 
     def close(self) -> None:
@@ -506,28 +524,46 @@ class Source:
         # 请求只组装一次，除非令牌被换掉：换令牌会改变头部与查询串
         request = self._build_request(step, query, spec)
         waits: list[float] = []
+        response, stats = self._dispatch_with_refresh(request, waits)
+        return response, replace(stats, wait_ms=sum(waits))
+
+    def _dispatch_with_refresh(
+        self, request: TransportRequest, waits: list[float], *, allow_retry: bool = True
+    ) -> tuple[TransportResponse, AttemptStats]:
+        """
+        Dispatch one request and renew the credential once on auth rejection.
+
+        :param request: Request ready to send.
+        :param waits: Accumulator for quota waits, in milliseconds.
+        :param allow_retry: Whether the retry strategy may repeat the request.
+        :return: Raw response and attempt statistics before wait accounting.
+        :raises AuthError: If the credential is rejected and cannot be renewed.
+        """
+        # 读写共用同一套 401 续期逻辑，避免写路径在令牌临期时直接失败
         try:
-            response, stats = self._dispatch(request, waits)
+            return self._dispatch(request, waits, allow_retry=allow_retry)
         except AuthError:
             auth = self._policies.auth
             # 静态方案换不出新凭据，再试一次只会得到同样的 401
             if auth is None or not auth.refresh():
                 raise
 
+            # 保留非认证请求头（如 Idempotency-Key），只覆盖续期后的凭据贡献
+            refreshed_headers = dict(request.headers)
+            refreshed_headers.update(auth.headers())
             refreshed = replace(
                 request,
-                headers=dict(auth.headers()),
+                headers=refreshed_headers,
                 extra_query=dict(auth.query()),
             )
-            response, second = self._dispatch(refreshed, waits)
+            response, second = self._dispatch(refreshed, waits, allow_retry=allow_retry)
             # 被拒的那一次也是真实发出的请求，必须计入尝试与重试
             stats = AttemptStats(
                 attempts=second.attempts + 1,
                 retries=second.retries + 1,
                 owner=second.owner,
             )
-
-        return response, replace(stats, wait_ms=sum(waits))
+            return response, stats
 
     def _build_request(
         self, step: Step, query: Query, spec: DatasetSpec
@@ -628,8 +664,8 @@ class Source:
         :param rows: Records or mapping rows supplied by the caller.
         :param spec: Declaration the rows must match.
         :return: Records in declaration order.
-        :raises ParamError: If a mapping lacks a column or carries an unknown one.
-        :raises WriteError: If a record has the wrong width.
+        :raises ParamError: If a mapping lacks a column, carries an unknown one,
+            or a record has the wrong width.
         """
         # 映射行按声明顺序取值，顺序由库负责而不是调用方
         columns = spec.output.column_names
@@ -663,6 +699,8 @@ class Source:
         declaration: WriteSpec,
         body: Any,
         idempotency_key: str | None,
+        *,
+        step: int = 0,
     ) -> TransportRequest:
         """
         Assemble a write request.
@@ -672,6 +710,7 @@ class Source:
         :param declaration: Write declaration supplying the method and mode.
         :param body: Encoded payload.
         :param idempotency_key: Replay token, added as a header when present.
+        :param step: Zero-based batch index.
         :return: Request ready to dispatch.
         """
         # 凭据与读路径共用同一个引擎，缓存因此也是共享的
@@ -684,7 +723,7 @@ class Source:
         return TransportRequest(
             dataset=query.dataset,
             params=query.params,
-            step=0,
+            step=step,
             locator=spec.locator,
             headers=headers,
             extra_query=extra_query,
@@ -692,6 +731,25 @@ class Source:
             body=body,
             mode=declaration.mode.value,
         )
+
+    def _encode(self, rows: Sequence[Record], spec: DatasetSpec) -> Any:
+        """
+        Encode one batch of records through the encoder port.
+
+        :param rows: Validated records for this batch.
+        :param spec: Declaration of the dataset being written.
+        :return: Opaque payload for the transport.
+        :raises WriteError: If the encoder raises anything unexpected.
+        """
+        # 编码失败统一收敛为 WriteError，避免第三方或自定义编码器的裸异常逃逸
+        assert self._encoder is not None  # noqa: S101 —— write() 入口已校验非空
+        try:
+            return self._encoder.encode(rows, spec)
+        except DataInfraError:
+            raise
+        except Exception as error:
+            message = f"cannot encode rows for {spec.name!r}: {error}"
+            raise WriteError(message, source=self.spec.id, dataset=spec.name) from error
 
     def _receipt(  # noqa: PLR0913 —— 全是已聚合的计数器，打包成对象只会增加分配
         self,
@@ -706,6 +764,7 @@ class Source:
         retries: int,
         owner: str,
         waits: Sequence[float],
+        params: Mapping[str, Any],
     ) -> WriteReceipt:
         """
         Build the receipt describing a write.
@@ -721,6 +780,7 @@ class Source:
         :param retries: Retries among those attempts.
         :param owner: Layer responsible for retrying, as reported per batch.
         :param waits: Quota waits accumulated per attempt.
+        :param params: Validated query parameters attached to the write.
         :return: Receipt carrying aggregated provenance.
         """
         # 因果字段与读路径同形，日志管道不必为写单独写一套解析
@@ -734,6 +794,7 @@ class Source:
             retries=retries,
             rate_limit_wait_ms=sum(waits),
             retry_owner=owner,
+            params=params,
         )
         return WriteReceipt(
             dataset=spec.name,

@@ -5,7 +5,7 @@
 #               print MCP tool descriptions, for a registry supplied by the
 #               caller's own module.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-14
 ################################################################################
 
 ################################################################################
@@ -21,7 +21,7 @@ from typing import Any
 
 # Local Modules
 from datainfra.catalogs.registry import SourceRegistry
-from datainfra.contract.errors import DataInfraError
+from datainfra.contract.errors import DataInfraError, ParamError
 from datainfra.export.frame import to_records
 from datainfra.export.jsonl import to_jsonl, write_jsonl
 from datainfra.export.mcp import registry_tool_specs
@@ -55,9 +55,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         registry = _load_registry(args.module, args.factory)
-    except (ImportError, AttributeError) as error:
+    except (ImportError, AttributeError, TypeError) as error:
         print(f"error: cannot load registry: {error}", file=sys.stderr)
         return EXIT_WIRING_ERROR
+    except DataInfraError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return EXIT_LIBRARY_ERROR
 
     try:
         if args.command == "catalog":
@@ -161,10 +164,16 @@ def _cmd_fetch(registry: SourceRegistry, args: argparse.Namespace) -> int:
     :param args: Parsed arguments carrying source, dataset and format.
     :return: Exit code.
     """
-    # 参数是 JSON 字符串：CLI 无法表达任意 schema，只能交给调用方写清楚
-    params = json.loads(args.params)
-    source = registry.create(args.source)
-    batch = source.fetch(args.dataset, **params)
+    # 参数是 JSON 对象：格式错误或非对象输入转为结构化 ParamError，避免打印堆栈
+    try:
+        params = json.loads(args.params)
+    except json.JSONDecodeError as error:
+        raise ParamError(f"--params must be valid JSON: {error.msg}") from error
+    if not isinstance(params, dict):
+        raise ParamError(f"--params must be a JSON object, got {type(params).__name__}")
+
+    with registry.create(args.source) as source:
+        batch = source.fetch(args.dataset, **params)
 
     if args.out is not None:
         write_jsonl(batch, args.out)

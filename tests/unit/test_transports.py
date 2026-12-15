@@ -4,7 +4,7 @@
 # @Description: Transport behaviour that can be checked without a
 #               network: path rendering, cursor parsing, SQL binding.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-14
 ################################################################################
 
 ################################################################################
@@ -12,6 +12,7 @@
 ################################################################################
 # Standard Libraries
 import sqlite3
+from contextlib import closing
 
 # Third-Party Libraries
 import pytest
@@ -19,11 +20,13 @@ import pytest
 # Local Modules
 from datainfra import (
     Cursor,
+    Secret,
     SpecError,
     TransportCapabilities,
     TransportRequest,
     TransportResponse,
 )
+from datainfra.policy import HmacSignature
 from datainfra.transport import HttpTransport, SqlTransport
 
 
@@ -122,10 +125,13 @@ def test_sql_rejects_unsafe_identifier() -> None:
     Verify table names are validated before being interpolated.
     """
     # 标识符无法参数化，形状校验是唯一防线
-    transport = SqlTransport(sqlite3.connect(":memory:"))
+    with closing(sqlite3.connect(":memory:")) as connection:
+        transport = SqlTransport(connection)
 
-    with pytest.raises(SpecError):
-        transport.send(TransportRequest(dataset="x", locator="Track; DROP TABLE Track"))
+        with pytest.raises(SpecError):
+            transport.send(
+                TransportRequest(dataset="x", locator="Track; DROP TABLE Track")
+            )
 
 
 def test_sql_binds_filters_and_pages_by_offset() -> None:
@@ -133,25 +139,25 @@ def test_sql_binds_filters_and_pages_by_offset() -> None:
     Verify filters bind as parameters and the cursor advances.
     """
     # 两行一页：第一页给游标，第二页给空游标
-    connection = sqlite3.connect(":memory:")
-    connection.execute("CREATE TABLE Track (TrackId INTEGER, Name TEXT)")
-    connection.executemany(
-        "INSERT INTO Track VALUES (?, ?)",
-        [(1, "a"), (2, "b"), (3, "c")],
-    )
-    transport = SqlTransport(connection, page_size=2)
+    with closing(sqlite3.connect(":memory:")) as connection:
+        connection.execute("CREATE TABLE Track (TrackId INTEGER, Name TEXT)")
+        connection.executemany(
+            "INSERT INTO Track VALUES (?, ?)",
+            [(1, "a"), (2, "b"), (3, "c")],
+        )
+        transport = SqlTransport(connection, page_size=2)
 
-    first = transport.send(TransportRequest(dataset="tracks", locator="Track"))
+        first = transport.send(TransportRequest(dataset="tracks", locator="Track"))
 
-    assert [row["TrackId"] for row in first.payload] == [1, 2]
-    assert first.cursor == Cursor(offset=2)
+        assert [row["TrackId"] for row in first.payload] == [1, 2]
+        assert first.cursor == Cursor(offset=2)
 
-    second = transport.send(
-        TransportRequest(dataset="tracks", locator="Track", cursor=first.cursor)
-    )
+        second = transport.send(
+            TransportRequest(dataset="tracks", locator="Track", cursor=first.cursor)
+        )
 
-    assert [row["TrackId"] for row in second.payload] == [3]
-    assert second.cursor is None
+        assert [row["TrackId"] for row in second.payload] == [3]
+        assert second.cursor is None
 
 
 def test_sql_applies_equality_filters() -> None:
@@ -159,16 +165,16 @@ def test_sql_applies_equality_filters() -> None:
     Verify declared parameters become bound equality filters.
     """
     # 过滤值走占位符，不参与字符串拼接
-    connection = sqlite3.connect(":memory:")
-    connection.execute("CREATE TABLE Track (TrackId INTEGER, Name TEXT)")
-    connection.executemany("INSERT INTO Track VALUES (?, ?)", [(1, "a"), (2, "b")])
-    transport = SqlTransport(connection)
+    with closing(sqlite3.connect(":memory:")) as connection:
+        connection.execute("CREATE TABLE Track (TrackId INTEGER, Name TEXT)")
+        connection.executemany("INSERT INTO Track VALUES (?, ?)", [(1, "a"), (2, "b")])
+        transport = SqlTransport(connection)
 
-    response = transport.send(
-        TransportRequest(dataset="tracks", locator="Track", params={"Name": "b"})
-    )
+        response = transport.send(
+            TransportRequest(dataset="tracks", locator="Track", params={"Name": "b"})
+        )
 
-    assert [row["TrackId"] for row in response.payload] == [2]
+        assert [row["TrackId"] for row in response.payload] == [2]
 
 
 def test_memory_transport_satisfies_the_port() -> None:
@@ -233,15 +239,76 @@ def test_sql_rejects_an_unsafe_filter_name() -> None:
     Verify filter names are whitelisted, not just filter values.
     """
     # 列名位置无法参数化，拼进去的就是标识符；名字不校验等于留了第二个注入面
-    connection = sqlite3.connect(":memory:")
-    connection.execute("CREATE TABLE Track (TrackId INTEGER)")
-    transport = SqlTransport(connection)
+    with closing(sqlite3.connect(":memory:")) as connection:
+        connection.execute("CREATE TABLE Track (TrackId INTEGER)")
+        transport = SqlTransport(connection)
 
-    with pytest.raises(SpecError, match="unsafe filter identifier"):
-        transport.send(
-            TransportRequest(
-                dataset="tracks",
-                locator="Track",
-                params={"TrackId = 1 OR 1": 1},
+        with pytest.raises(SpecError, match="unsafe filter identifier"):
+            transport.send(
+                TransportRequest(
+                    dataset="tracks",
+                    locator="Track",
+                    params={"TrackId = 1 OR 1": 1},
+                )
             )
-        )
+
+
+def test_http_merges_extra_query_into_next_url_without_duplicate_question_mark() -> (
+    None
+):
+    """
+    Verify query credentials merge cleanly onto a ``next_url`` with a query.
+    """
+    # Link 翻页地址自带 ?page=2，再叠 ApiKey(query_param) 时不能拼出双问号
+    transport = HttpTransport("https://api.example.com")
+    request = TransportRequest(
+        dataset="issues",
+        locator="/issues",
+        cursor=Cursor(next_url="https://api.example.com/issues?page=2"),
+        extra_query={"api_key": "secret-value"},
+    )
+
+    prepared = transport.prepare(request)
+
+    assert prepared.url == (
+        "https://api.example.com/issues?page=2&api_key=secret-value"
+    )
+    assert prepared.url.count("?") == 1
+
+
+def test_http_url_encodes_locator_placeholder_values() -> None:
+    """
+    Verify path template values are percent-encoded against path injection.
+    """
+    # 路径参数里出现 / 或 ? 时必须编码，避免篡改路径结构或注入查询串
+    transport = HttpTransport("https://api.example.com")
+    request = TransportRequest(
+        dataset="bars",
+        locator="/symbols/{symbol}/bars",
+        params={"symbol": "BRK/B?admin=1"},
+    )
+
+    prepared = transport.prepare(request)
+
+    assert prepared.url == "https://api.example.com/symbols/BRK%2FB%3Fadmin%3D1/bars"
+
+
+def test_http_serializes_write_body_before_signing() -> None:
+    """
+    Verify HMAC signing receives serialized bytes and Content-Type on writes.
+    """
+    # 写载荷必须先序列化成 bytes 再签名，否则 HmacSignature 对 list[dict] 取摘要必崩
+    signer = HmacSignature(Secret("top-secret"), key_id="kid-1", clock=lambda: 1000.0)
+    transport = HttpTransport("https://api.example.com", signer=signer)
+    request = TransportRequest(
+        dataset="bars",
+        locator="/bars",
+        method="POST",
+        body=[{"symbol": "AAA", "close": 1.5}],
+    )
+
+    prepared = transport.prepare(request)
+
+    assert isinstance(prepared.body, bytes)
+    assert prepared.headers["Content-Type"] == "application/json; charset=utf-8"
+    assert prepared.headers["Authorization"].startswith("HMAC-SHA256 key_id=kid-1")

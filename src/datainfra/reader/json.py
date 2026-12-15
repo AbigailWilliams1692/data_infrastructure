@@ -3,7 +3,7 @@
 # @File Path: src/datainfra/reader/json.py
 # @Description: Reader for JSON payloads, with dot-path record extraction.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-14
 ################################################################################
 
 ################################################################################
@@ -16,7 +16,7 @@ from typing import Any, Final
 
 # Local Modules
 from datainfra.contract.dataset import DatasetSpec
-from datainfra.contract.errors import DecodeError
+from datainfra.contract.errors import DecodeError, SpecError
 from datainfra.contract.ports import TransportResponse
 from datainfra.contract.records import DecodedPage, Schema
 from datainfra.reader.mapping import records_from_mappings
@@ -26,6 +26,31 @@ from datainfra.reader.mapping import records_from_mappings
 ################################################################################
 # 根路径写法：$ 表示整个文档，$.data.items 表示逐层下钻
 ROOT_PATH: Final[str] = "$"
+
+
+################################################################################
+# Module Functions
+################################################################################
+def _parse_records_path(path: str) -> tuple[str, ...]:
+    """
+    Validate and split a dot path rooted at ``$``.
+
+    :param path: Dot path such as ``$`` or ``$.data.items``.
+    :return: Path segments to walk from the root document.
+    :raises SpecError: If the path is not ``$`` or contains empty segments.
+    """
+    # 路径语法错误属于声明问题，构造期拒绝比运行时拿空或错段更早暴露
+    if path == ROOT_PATH:
+        return ()
+    if not path.startswith(f"{ROOT_PATH}."):
+        raise SpecError(
+            f"records_path must be {ROOT_PATH!r} or start with '{ROOT_PATH}.', "
+            f"got {path!r}"
+        )
+    segments = tuple(path[len(ROOT_PATH) + 1 :].split("."))
+    if any(not segment for segment in segments):
+        raise SpecError(f"records_path contains an empty segment: {path!r}")
+    return segments
 
 
 ################################################################################
@@ -60,10 +85,12 @@ class JsonReader:
         :param schema: Produced schema; ``None`` falls back to the dataset spec.
         :param records_path: Dot path to the record array, ``$`` for the root.
         :param field_map: Column name mapped to payload key; identity by default.
+        :raises SpecError: If ``records_path`` is malformed.
         """
-        # 路径只接受 $ 开头，避免与真正的键名混淆
+        # 路径在构造期解析并校验，避免 "$foo" 或 "$.a..b" 潜伏到取数时才暴露
         self._schema = schema
         self._records_path = records_path
+        self._segments = _parse_records_path(records_path)
         self._field_map = dict(field_map or {})
 
     ############################################################################
@@ -121,20 +148,11 @@ class JsonReader:
         :param document: Decoded document.
         :param spec: Declaration used for error context.
         :return: Node found at the path.
-        :raises DecodeError: If the path does not start with ``$`` or a segment
-            is missing.
+        :raises DecodeError: If a declared segment is missing from the payload.
         """
-        # 路径语法错误属于声明问题，报错时带上原始路径
-        if not self._records_path.startswith(ROOT_PATH):
-            raise DecodeError(
-                f"records_path must start with {ROOT_PATH!r}, "
-                f"got {self._records_path!r}"
-            )
-
         # 逐段下钻，缺段时报出缺失的那一段而不是笼统的 KeyError
         node = document
-        segments = [item for item in self._records_path.split(".") if item != ROOT_PATH]
-        for segment in segments:
+        for segment in self._segments:
             if not isinstance(node, Mapping) or segment not in node:
                 raise DecodeError(f"missing path segment {segment!r} for {spec.name!r}")
             node = node[segment]

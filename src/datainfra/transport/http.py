@@ -4,7 +4,7 @@
 # @Description: HTTP transport on the standard library: path templates,
 #               link-based pagination and a typed error mapping.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-14
 ################################################################################
 
 ################################################################################
@@ -18,8 +18,16 @@ from collections.abc import Callable, Mapping
 from datetime import date, datetime
 from typing import Any, Final, NamedTuple
 from urllib.error import HTTPError, URLError
-from urllib.parse import SplitResult, urlencode, urljoin, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.parse import (
+    SplitResult,
+    parse_qsl,
+    quote,
+    urlencode,
+    urljoin,
+    urlsplit,
+    urlunsplit,
+)
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 # Local Modules
 from datainfra.contract.errors import (
@@ -153,6 +161,28 @@ def _effective_port(parts: SplitResult) -> int | None:
     return _DEFAULT_PORTS.get(parts.scheme.lower())
 
 
+def _merge_query(url: str, extra: Mapping[str, Any]) -> str:
+    """
+    Append or replace query parameters without producing duplicate question marks.
+
+    :param url: Base URL that may already carry a query string.
+    :param extra: Additional query parameters to merge in.
+    :return: URL with the combined query string.
+    """
+    # 既有查询串（如 Link 分页的 ?page=2）与策略层参数必须用 urlsplit 合并，
+    # 否则直接 f"{url}?..." 会拼出双问号，破坏下一页认证
+    if not extra:
+        return url
+    parts = urlsplit(url)
+    existing = parse_qsl(parts.query, keep_blank_values=True)
+    # 保留未被覆盖的既有参数顺序，再追加新参数
+    kept = [(key, value) for key, value in existing if key not in extra]
+    added = urlencode(extra, doseq=True)
+    combined = urlencode(kept)
+    query = f"{combined}&{added}" if combined and added else (combined or added)
+    return urlunsplit(parts._replace(query=query))
+
+
 def _is_credential_header(name: str) -> bool:
     """
     Tell whether a header name suggests a credential.
@@ -258,6 +288,9 @@ class HttpTransport:
     :param headers: Headers merged into every request.
     :param method: HTTP method used for reads.
     :param signer: Callable signing a fully rendered request, or ``None``.
+    :param proxies: Explicit proxy mapping passed to ``ProxyHandler``, or
+        ``None`` to follow standard library environment rules. Pass ``{}`` to
+        bypass system proxies.
     :raises SpecError: If ``base_url`` is not an http(s) URL.
     """
 
@@ -277,6 +310,7 @@ class HttpTransport:
         headers: Mapping[str, str] | None = None,
         method: str = "GET",
         signer: Callable[[RequestView], Mapping[str, str]] | None = None,
+        proxies: Mapping[str, str] | None = None,
     ) -> None:
         """
         Validate the prefix and store the defaults.
@@ -286,6 +320,8 @@ class HttpTransport:
         :param headers: Headers merged into every request.
         :param method: HTTP method used for reads.
         :param signer: Callable signing a fully rendered request.
+        :param proxies: Explicit proxy mapping, ``{}`` to disable proxies, or
+            ``None`` to inherit environment settings.
         :raises SpecError: If ``base_url`` is not an http(s) URL.
         """
         # 方案校验放在构造期：运行时才发现是 file:// 就太晚了。
@@ -301,8 +337,11 @@ class HttpTransport:
         self._headers = dict(headers or {})
         self._method = method.upper()
         self._signer = signer
-        # opener 只替换重定向处理器，其余默认行为（TLS 校验、代理）保持不变
-        self._opener = build_opener(_SameHostRedirectHandler())
+        # 显式传入 proxies（含 {} 绕过系统代理）时接管代理处理器，否则沿用默认行为
+        handlers: list[Any] = [_SameHostRedirectHandler()]
+        if proxies is not None:
+            handlers.append(ProxyHandler(dict(proxies)))
+        self._opener = build_opener(*handlers)
 
     ############################################################################
     # Core Instance Methods
@@ -365,15 +404,13 @@ class HttpTransport:
         :raises RateLimitError: If the server refuses the request for quota.
         :raises TransportError: If the network fails or the status is unusable.
         """
-        # 先准备好请求，版本与签名所依赖的最终 URL 都在这里确定
+        # 先准备好请求，序列化的载荷、完整 URL 与签名结果都在这里确定
         prepared = self.prepare(request)
-        # 写请求的载荷在传输层序列化一次：编码器只决定结构，不决定字节
-        body, headers = self._serialize(prepared)
         # noqa: S310 —— URL 由 prepare() 产出，方案已在构造期限定为 http/https
         http_request = Request(  # noqa: S310
             prepared.url,
-            data=body,
-            headers=headers,
+            data=prepared.body,
+            headers=dict(prepared.headers),
             method=prepared.method,
         )
 
@@ -424,75 +461,77 @@ class HttpTransport:
         url: str,
         request: TransportRequest,
         query: Mapping[str, Any],
-        body: bytes | None,
+        body: Any,
     ) -> PreparedHttpRequest:
         """
-        Merge policy contributions into a rendered URL and sign it.
+        Merge policy contributions into a rendered URL, serialize and sign it.
 
-        The signing step runs last on purpose: a signature must cover the final
-        query string and the final header set, which only exist here.
+        Serialization runs before signing on purpose: a signature must cover the
+        exact wire bytes, the final query string and ``Content-Type``.
 
-        :param url: Rendered URL without the query string.
+        :param url: Rendered URL that may already carry a query string.
         :param request: Request carrying the policy contributions.
         :param query: Query parameters produced by the locator rendering.
-        :param body: Request body, ``None`` for bodyless requests.
+        :param body: Raw or pre-serialized request body, ``None`` for reads.
         :return: Ready to send request.
         """
-        # 策略层带来的查询参数（如放在 URL 里的 API key）与模板余量合并
+        # 策略层带来的查询参数（如放在 URL 里的 API key）与模板余量合并，避免双问号
         merged = dict(query)
         merged.update(request.extra_query)
-        if merged:
-            url = f"{url}?{urlencode(merged, doseq=True)}"
+        url = _merge_query(url, merged)
 
         # 写请求可以覆盖方法：读默认 GET，写通常是 POST/PUT/PATCH
         method = (request.method or self._method).upper()
 
-        # 请求级 headers 覆盖传输默认值，签名的内容因此与服务端看到的一致
+        # 请求级 headers 覆盖传输默认值，并先完成载荷序列化再进入签名
         headers = dict(self._headers)
         headers.update(request.headers)
+        wire_body, headers = self._serialize_body(url, body, headers)
         if self._signer is not None:
-            view = RequestView(method=method, url=url, headers=headers, body=body)
+            view = RequestView(method=method, url=url, headers=headers, body=wire_body)
             headers.update(self._signer(view))
 
-        # 凭据不允许走明文：这是配置问题，报 SpecError 比静默发出去有用
-        self._check_cleartext(url, headers, merged)
-        return PreparedHttpRequest(method=method, url=url, headers=headers, body=body)
+        # 凭据不允许走明文：合并最终查询串一起查，覆盖既有查询串与新增参数
+        final_query = dict(parse_qsl(urlsplit(url).query, keep_blank_values=True))
+        self._check_cleartext(url, headers, final_query)
+        return PreparedHttpRequest(
+            method=method, url=url, headers=headers, body=wire_body
+        )
 
-    def _serialize(
-        self, prepared: PreparedHttpRequest
+    def _serialize_body(
+        self, url: str, body: Any, headers: dict[str, str]
     ) -> tuple[bytes | None, dict[str, str]]:
         """
-        Turn the prepared body into bytes the wire can carry.
+        Turn the body into bytes the wire can carry.
 
         A body that is already ``bytes`` or ``str`` is sent untouched, so a
         caller that pre-serialized a vendor specific format is not second
         guessed. Everything else becomes JSON, which is what write APIs accept.
 
-        :param prepared: Prepared request.
-        :return: Body bytes and the header mapping to send.
+        :param url: Final request URL, used only for sanitized error messages.
+        :param body: Raw or pre-serialized payload.
+        :param headers: Header mapping to copy and enrich with ``Content-Type``.
+        :return: Body bytes and the updated header mapping.
         :raises DecodeError: If a structured body cannot be serialized.
         """
         # 头部复制一份：序列化可能要补 Content-Type，不能改动调用方的映射
-        headers = dict(prepared.headers)
-        body = prepared.body
+        updated = dict(headers)
         if body is None:
-            return None, headers
+            return None, updated
         if isinstance(body, str):
-            return body.encode(DEFAULT_CHARSET), headers
+            return body.encode(DEFAULT_CHARSET), updated
         if isinstance(body, bytes):
-            return body, headers
+            return body, updated
 
         try:
             encoded = json.dumps(body, ensure_ascii=False, default=_json_default)
         except (TypeError, ValueError) as error:
-            message = (
-                f"cannot serialize body for {_printable_url(prepared.url)}: {error}"
-            )
+            message = f"cannot serialize body for {_printable_url(url)}: {error}"
             raise DecodeError(message) from error
 
         # 只有我们序列化时才补 Content-Type，调用方显式给的不覆盖
-        headers.setdefault("Content-Type", "application/json; charset=utf-8")
-        return encoded.encode(DEFAULT_CHARSET), headers
+        updated.setdefault("Content-Type", "application/json; charset=utf-8")
+        return encoded.encode(DEFAULT_CHARSET), updated
 
     def _render_locator(
         self, locator: str, params: Mapping[str, Any]
@@ -519,7 +558,8 @@ class HttpTransport:
                 f"declared: {sorted(params)}"
             )
 
-        values = {name: params[name] for name in used}
+        # 路径段参数必须做百分号编码，防止 / ? # .. 等字符篡改路径或注入查询串
+        values = {name: quote(str(params[name]), safe="") for name in used}
         rendered = template.format(**values)
         remaining = {key: value for key, value in params.items() if key not in used}
         return rendered, remaining
@@ -551,18 +591,23 @@ class HttpTransport:
             message = f"refusing next page URL with userinfo for {request.dataset!r}"
             raise TransportError(message, dataset=request.dataset, retryable=False)
 
-        # 分页跨主机意味着凭据跟着换主人；本库不做这种猜测。
-        # base_url 为空时（locator 自带完整 URL）从 locator 推出源主机，
-        # 推不出来就拒绝：无法校验边界的翻页不如不翻。
-        origin = urlsplit(self._base_url).hostname if self._base_url else None
-        if origin is None:
-            origin = urlsplit(request.locator).hostname
-        if origin is not None and (parts.hostname or "").lower() != origin.lower():
-            message = (
-                f"refusing next page URL on host {parts.hostname or ''!r} "
-                f"for {request.dataset!r}: base host is {origin!r}"
-            )
-            raise TransportError(message, dataset=request.dataset, retryable=False)
+        # 分页跨主机或跨端口意味着凭据跟着换主人；https 降级成 http 会让凭据走明文。
+        # base_url 为空时（locator 自带完整 URL）从 locator 推出源地址。
+        origin_url = self._base_url or request.locator
+        origin = urlsplit(origin_url)
+        if origin.hostname is not None:
+            if not _same_host(origin_url, url):
+                message = (
+                    f"refusing next page URL on host {parts.hostname or ''!r} "
+                    f"for {request.dataset!r}: base host is {origin.hostname!r}"
+                )
+                raise TransportError(message, dataset=request.dataset, retryable=False)
+            if origin.scheme == "https" and parts.scheme != "https":
+                message = (
+                    f"refusing https-to-http next page URL for {request.dataset!r}: "
+                    "the request would go out in clear text"
+                )
+                raise TransportError(message, dataset=request.dataset, retryable=False)
 
     def _check_cleartext(
         self, url: str, headers: Mapping[str, str], query: Mapping[str, Any]

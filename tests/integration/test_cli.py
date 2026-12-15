@@ -4,7 +4,7 @@
 # @Description: Integration test for the command line: it loads a registry from
 #               a user module, then lists, fetches and describes tools.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-14
 ################################################################################
 
 ################################################################################
@@ -213,3 +213,69 @@ def test_missing_module_exits_with_a_wiring_error(
 
     assert code == 3
     assert "cannot load registry" in capsys.readouterr().err
+
+
+def test_invalid_params_json_exits_with_library_error(
+    registry_module: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """
+    Verify malformed or non-object ``--params`` exits cleanly without traceback.
+
+    :param registry_module: Module name exposing the registry factory.
+    :param capsys: Pytest capture fixture.
+    """
+    # CLI 参数出错应收敛成结构化错误并给退出码 2，而不是直接打印堆栈
+    bad_json = main(
+        [
+            "--module",
+            registry_module,
+            "fetch",
+            "--source",
+            "files",
+            "--dataset",
+            "file.bars",
+            "--params",
+            "{not-json",
+        ]
+    )
+    assert bad_json == 2
+    assert "valid JSON" in capsys.readouterr().err
+
+    bad_type = main(
+        [
+            "--module",
+            registry_module,
+            "fetch",
+            "--source",
+            "files",
+            "--dataset",
+            "file.bars",
+            "--params",
+            "[1, 2]",
+        ]
+    )
+    assert bad_type == 2
+    assert "JSON object" in capsys.readouterr().err
+
+
+def test_non_registry_factory_return_exits_with_wiring_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """
+    Verify a factory returning the wrong type exits with the wiring error code.
+
+    :param tmp_path: Pytest supplied temporary directory.
+    :param monkeypatch: Fixture used to extend ``sys.path``.
+    :param capsys: Pytest capture fixture.
+    """
+    # 工厂返回非 SourceRegistry 时属于装配错误，退出码应为 3 而非未捕获 TypeError
+    module = tmp_path / "broken_registry.py"
+    module.write_text("def build_registry():\n    return {}\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    code = main(["--module", "broken_registry", "catalog"])
+
+    assert code == 3
+    assert "SourceRegistry" in capsys.readouterr().err

@@ -5,7 +5,7 @@
 #               a loopback HTTP server and the builders named by the
 #               witness registry.
 # @Creation Date: 2026-12-01
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-14
 ################################################################################
 
 ################################################################################
@@ -43,6 +43,7 @@ from datainfra import (
     SourceSpec,
     Step,
     Transport,
+    TransportCapabilities,
     TransportError,
     TransportRequest,
     TransportResponse,
@@ -57,9 +58,15 @@ from datainfra.policy import (
     RetryPolicy,
     TokenBucket,
 )
-from datainfra.reader import ColumnsReader, RecordsReader
+from datainfra.reader import ColumnsReader, CsvReader, JsonReader, RecordsReader
 from datainfra.sources import CsvFileSource, RestJsonSource, RssSource, SqliteSource
-from datainfra.transport import CallableTransport, MemoryTransport
+from datainfra.transport import (
+    CallableTransport,
+    FileTransport,
+    HttpTransport,
+    MemoryTransport,
+    SdkTransport,
+)
 
 ################################################################################
 # Module Constants
@@ -431,9 +438,12 @@ def _http_json_witness() -> tuple[Source, str, dict[str, Any]]:
 
     :return: Source, dataset name and parameters.
     """
-    # 真走 socket，但不碰公网：这是 http 传输唯一的可信证据
+    # 真走 socket，但不碰公网；显式绕过系统代理避免本机代理拦截回环地址
     server = get_server()
-    source = RestJsonSource(server.base_url, datasets=(issues_spec(),))
+    transport = HttpTransport(server.base_url, proxies={})
+    source = RestJsonSource(
+        server.base_url, datasets=(issues_spec(),), transport=transport
+    )
     return source, "fixture.issues", {}
 
 
@@ -444,7 +454,8 @@ def _http_xml_witness() -> tuple[Source, str, dict[str, Any]]:
     :return: Source, dataset name and parameters.
     """
     # 同一台服务器换一个路由，验证 XML 解码与 HTTP 传输互不干扰
-    source = RssSource(f"{get_server().base_url}/feed.xml")
+    transport = HttpTransport("", proxies={})
+    source = RssSource(f"{get_server().base_url}/feed.xml", transport=transport)
     return source, "news.items", {}
 
 
@@ -608,9 +619,11 @@ def _http_xml_auth_witness() -> tuple[Source, str, dict[str, Any]]:
 
     :return: Source, dataset name and parameters.
     """
-    # 真连接 + XML 解码 + 认证头，三条路径同时经过
+    # 真连接 + XML 解码 + 认证头，三条路径同时经过；显式绕过系统代理
+    transport = HttpTransport("", proxies={})
     source = RssSource(
         f"{get_server().base_url}/feed.xml",
+        transport=transport,
         policies=Policies(auth=AuthManager(Bearer(Secret("witness-token")))),
     )
     return source, "news.items", {}
@@ -671,6 +684,79 @@ def _callable_write_witness() -> tuple[Source, str, dict[str, Any]]:
         encoder=JsonRows(),
     )
     return source, "equity.bars", {"symbol": "AAA"}
+
+
+def _file_csv_witness() -> tuple[Source, str, dict[str, Any]]:
+    """
+    Build the read-only file-plus-CSV witness.
+
+    :return: Source, dataset name and parameters.
+    """
+    # 只读文件传输与 CSV 解码组合，验证 FileTransport 独立可用
+    root = _csv_root({"snapshot.csv": SNAPSHOT_CSV})
+    readonly = DatasetSpec(
+        name="file.snapshot",
+        kind=Kind.SERIES,
+        output=SNAPSHOT_SPEC.output,
+        locator="snapshot.csv",
+    )
+    source = FakeSource(
+        transport=FileTransport(root),
+        reader=CsvReader(),
+        datasets=(readonly,),
+    )
+    return source, "file.snapshot", {}
+
+
+def _file_json_witness() -> tuple[Source, str, dict[str, Any]]:
+    """
+    Build the read-only file-plus-JSON witness.
+
+    :return: Source, dataset name and parameters.
+    """
+    # 文件传输换 JSON 解码器，证明文件传输不与 CSV 绑定
+    root = _csv_root({"issues.json": ISSUES_JSON_PAGE_1})
+    source = FakeSource(
+        transport=FileTransport(root),
+        reader=JsonReader(),
+        datasets=(issues_spec(locator="issues.json"),),
+    )
+    return source, "fixture.issues", {}
+
+
+def _sdk_records_witness() -> tuple[Source, str, dict[str, Any]]:
+    """
+    Build the SDK-plus-records witness.
+
+    :return: Source, dataset name and parameters.
+    """
+    # SDK 传输与行式解码组合，证明第三方客户端适配器接入同一条管道
+    transport = SdkTransport(
+        lambda request: list(PAGE_ROWS),
+        capabilities=TransportCapabilities(),
+    )
+    source = FakeSource(transport=transport, reader=RecordsReader(BARS_SCHEMA))
+    return source, "equity.bars", {"symbol": "AAA"}
+
+
+def _sdk_json_retry_witness() -> tuple[Source, str, dict[str, Any]]:
+    """
+    Build the SDK-plus-JSON-plus-retry witness.
+
+    :return: Source, dataset name and parameters.
+    """
+    # SDK 传输 + JSON 解码 + 重试策略三轴组合
+    transport = SdkTransport(
+        lambda request: ISSUES_JSON_PAGE_1,
+        capabilities=TransportCapabilities(),
+    )
+    source = RestJsonSource(
+        "https://api.example.invalid",
+        datasets=(issues_spec(),),
+        transport=transport,
+        policies=Policies(retry=_fast_retry()),
+    )
+    return source, "fixture.issues", {}
 
 
 def _fast_retry() -> RetryPolicy:
@@ -735,6 +821,10 @@ def witness_builders() -> dict[str, Callable[[], tuple[Source, str, dict[str, An
         "w_callable_write": _callable_write_witness,
         "w_csv_bars": _csv_bars_witness,
         "w_csv_snapshot": _csv_snapshot_witness,
+        "w_file_csv": _file_csv_witness,
+        "w_file_json": _file_json_witness,
+        "w_sdk_records": _sdk_records_witness,
+        "w_sdk_json_retry": _sdk_json_retry_witness,
     }
 
 

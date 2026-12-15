@@ -4,7 +4,7 @@
 # @Description: Turn a catalog into MCP tool descriptions: plain dictionaries,
 #               so this module never depends on any MCP SDK.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-14
 ################################################################################
 
 ################################################################################
@@ -114,5 +114,6 @@ def registry_tool_specs(registry: "SourceRegistry") -> list[dict[str, Any]]:
     # 只用方法不用类型：运行期不需要导入，注解由 TYPE_CHECKING 提供
     tools: list[dict[str, Any]] = []
     for source in registry.sources().values():
-        tools.extend(tool_specs(source.catalog()))
+        with source:
+            tools.extend(tool_specs(source.catalog()))
     return tools

@@ -1,6 +1,6 @@
 # 架构
 
-> 状态：可用（P4 出口与写回，双向文件管道）｜最后核对：2026-12-02｜对应提交：未提交
+> 状态：已上线 PyPI（0.7.1 已发布；0.7.2 加固就绪）｜最后核对：2026-12-14｜对应提交：工作区未提交
 
 ## 1. 上下文
 
@@ -16,13 +16,13 @@
 ```mermaid
 flowchart TD
     CAT["catalogs/<br/>registry"]:::done
-    SRC["sources/<br/>sqlite · rest_json · rss"]:::done
-    TR["transport/<br/>memory · callable · http · sql"]:::done
+    SRC["sources/<br/>sqlite · rest_json · rss · csv_file"]:::done
+    TR["transport/<br/>memory · callable · http · sql · file · csv · sdk"]:::done
     RD["reader/<br/>records · columns · json · xml · csv"]:::done
     EN["encoder/<br/>json_rows · table_rows"]:::done
     POL["policy/<br/>engine · schemes"]:::done
     KE["kernel/<br/>catalog · plan · source"]:::done
-    CO["contract/<br/>6 个模块"]:::done
+    CO["contract/<br/>8 个模块"]:::done
     EX["export/<br/>pandas · jsonl · mcp"]:::done
     CAT --> SRC
     SRC --> TR
@@ -71,8 +71,9 @@ sequenceDiagram
 `stream()` 走同一条循环，只是逐页产出；`fetch()` 复用 `stream()` 再合并，两条路径因此永远同构。
 
 写路径与读路径同构，只是编码替代了解码、回执替代了批次：`write()` 校验行 → 按 `max_batch_rows`
-切批 → 编码 → 同样的四层嵌套 → 汇总回执。非幂等模式（`APPEND`）在这里少走一层：不进入重试层，
-除非调用方给了幂等键。
+切批（`REPLACE` 禁止拆成多批，避免后批静默覆盖前批）→ 编码（异常收敛为 `WriteError`）→ 同样的四层嵌套
+（含 401 单次续期并保留 `Idempotency-Key`，多批按 `<key>:<index>` 派生幂等键）→ 汇总回执。非幂等模式
+（`APPEND`）在这里少走一层：不进入重试层，除非调用方给了幂等键。
 
 每一步里的 `S->>T: send` 其实是四层嵌套：**凭据 → 重试 → 配额 → 传输**。凭据在组装请求时取
 （引擎内缓存，命中时不发令牌请求）；每次尝试前过一遍令牌桶；失败按错误的 `retryable` 决定是否
@@ -83,7 +84,7 @@ sequenceDiagram
 
 | 模块 | 路径 | 职责 | 对外可见 | 状态 |
 | --- | --- | --- | --- | --- |
-| 公共出口 | `src/datainfra/__init__.py` | `__all__` 45 项即契约 | 是 | ✅ |
+| 公共出口 | `src/datainfra/__init__.py` | `__all__` 47 项即契约 | 是 | ✅ |
 | 版本 | `src/datainfra/_version.py` | 版本单一真源 | 仅 `__version__` | ✅ |
 | 错误树 | `contract/errors.py` | `ErrorStage` 九阶段 + 十类异常 | 是 | ✅ |
 | 结果类型 | `contract/records.py` | `Field` / `Schema` / `Record` / `DecodedPage` / `RecordBatch` | 是 | ✅ |
@@ -138,7 +139,7 @@ P4 结束时顶层导出 47 项：P2 加了三个源与五份实现、P3 加了�
 | --- | --- | --- | --- | --- | --- | --- |
 | `contract/` | — | ❌ | ❌ | ❌ | ❌ | ❌ |
 | `kernel/` | ✅ | — | ❌ | ❌ | ❌ | ❌ |
-| `transport/` `reader/` `policy/` | ✅ | ❌ | — | ❌ | ❌ | ❌ |
+| `transport/` `reader/` `encoder/` `policy/` | ✅ | ❌ | — | ❌ | ❌ | ❌ |
 | `sources/` | ✅ | ✅ | ✅ | — | ❌ | ❌ |
 | `catalogs/` | ✅ | ✅ | ✅ | ✅ | — | ❌ |
 | `export/` | ✅ | ✅ | ❌ | ✅ | ✅ | — |

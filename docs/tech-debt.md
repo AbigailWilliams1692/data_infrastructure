@@ -1,6 +1,6 @@
 # 技术欠账
 
-> 状态：生效｜最后核对：2026-12-02｜对应提交：未提交
+> 状态：生效｜最后核对：2026-12-14｜对应提交：工作区未提交
 
 **登记原则**：不为了显得干净而隐藏取舍。每条写清「现在的行为 → 会怎么坏 → 什么触发修」。
 已解决的删掉，不改成「已完成」。刻意为之的取舍另列在文末，不算欠账。
@@ -15,11 +15,10 @@
 | 4 | `kernel/source.py` | 无多源回退（主源失败自动切备源）。当前下游需自己 try/except 两家 | 同一数据集有两家供应商且要求可用性 | 新增 `CompositeSource` 包装器，按声明的优先级尝试；须保证 `provenance` 记录实际命中源 |
 | 5 | `transport/` | 无推送式传输（WebSocket / SSE 订阅）。分钟级轮询可用，秒级 tick 不可用 | 出现真·实时需求 | 单列 `transport/stream.py` + 背压与重连策略，独立 ADR；不得塞进现有轮询管道 |
 | 6 | `sources/` | 无 CDC / binlog 增量，只有水位与全量两种 | 数据库源要求毫秒级增量同步 | 交给专门组件（Debezium 等），本库只消费其结果，不自己做 CDC |
-| 7 | `scripts/scaffold.py` | 只覆盖 PostgreSQL / SQLite 的 `information_schema` 反射，Snowflake 未验证 | 公司项目接 Snowflake | 补方言映射；Snowflake 的 `TIMESTAMP_TZ` 与 `NUMBER` 需映射到本库类型 |
+| 7 | 关系库脚手架（规划中，未建文件，见 #31） | 计划只覆盖 PostgreSQL / SQLite 的 `information_schema` 反射，Snowflake 未验证 | 公司项目接 Snowflake | 补方言映射；Snowflake 的 `TIMESTAMP_TZ` 与 `NUMBER` 需映射到本库类型 |
 | 8 | `contract/dataset.py` | `table` 类数据集的「部分过滤」语义未定义（`WHERE` 是参数还是自由 SQL） | 第一个需要按业务列过滤的表接入时 | 二选一：受控的 `filters` 参数（可导出 schema），或 `sql.query` 逃生口。**不得两者都开**，否则契约含糊 |
-| 9 | 仓库根 | 无发布流水线，`python -m build` 与上传全靠手工 | 第一次正式发版 | tag 触发 workflow + Trusted Publishing；版本号单一真源在 `_version.py` |
 | 10 | `export/frame.py` | 未做性能基准；`to_pandas` 的构造开销未量化；MCP 边界桥（线程池）未实现 | 单次导出 > 100 万行，或接入 MCP server | 加 `pytest-benchmark` 基线后再决定是否走 `pyarrow` 中转 |
-| 11 | `kernel/pipeline.py` | 中间件顺序在代码里固定（auth → rate_limit → retry → timeout），第三方不可插 | 出现「需要在限流之前做请求改写」的源 | 开放有序中间件注册，但必须固定观测字段的采集点，否则 `provenance` 不可比 |
+| 11 | `kernel/source.py` | 中间件顺序在代码里固定（auth → rate_limit → retry → timeout），第三方不可插 | 出现「需要在限流之前做请求改写」的源 | 开放有序中间件注册，但必须固定观测字段的采集点，否则 `provenance` 不可比 |
 | 12 | `pyproject.toml` | `requires-python = ">=3.12"`，开发与主测在 3.14。若下游环境低于 3.12 无法安装 | 公司环境确认最低版本时 | 降级不只是改元数据：已用上的新语法要重写，须走 ADR |
 | 13 | `policy/engine/rate_limit.py` | 限流只在**进程内**生效。多进程或多容器共用同一 API key 时，各进程各自计算配额，实际会超发 | 同一 key 被两个以上进程使用 | 引入共享配额后端（Redis），把限流器做成可注入实现；属注入口扩展，不改轴 |
 | 14 | `tests/shadow/` | 影子签名器只验证 `schemes` 接口宽度，不做真实签名，**不可用于生产** | 真正接入 SigV4 类源（对象存储） | 用真实实现替换，影子实现保留为接口回归用例 |
@@ -36,12 +35,10 @@
 | 25 | `policy/schemes/` | 未实现 `jwt_keypair`（RS256 需非对称加密，标准库没有）与 AWS SigV4；`HmacSignature` 是通用形态，不是某家规范 | 接入要求 JWT 断言或 S3 的源 | JWT 走 extras（`cryptography`）；SigV4 单独成文件，用 `RequestView` 的完整视图实现 |
 | 26 | `policy/engine/rate_limit.py` | 只有令牌桶；滑动窗口、并发信号量、按次计费（credits）均未实现 | 遇到按「每月 credits」或「最大并发 N」计费的供应商 | 各自新增实现，接口仍是 `acquire() -> float`，内核不需要改 |
 | 27 | `kernel/source.py::_send` | 非本库异常一律收敛成可重试的 `TransportError`；自定义传输里的逻辑 bug 会被重试三次 | 第一次因传输实现 bug 导致重复请求 | 让传输显式声明错误分类；在此之前宁可多试也不要吞掉瞬时网络错误 |
-| 28 | `kernel/source.py` | 重试策略尚未读取 `WriteMode`（写回未实现，P2b） | P2b 落地写回时 | 写路径的重试必须按 `APPEND` 等模式禁用自动重试 |
-| 29 | `transport/sql.py` | 写入只支持 `append` / `insert_only`；`upsert` 与 `replace` 需要方言化的 `ON CONFLICT`，本传输直接拒绝 | 需要按主键更新已有行 | 按方言新增传输（`sqlite` / `postgres`），而不是在通用传输里猜语法 |
+| 29 | `transport/sql.py` | 写入只支持 `append` / `insert_only`；`upsert` 与 `replace` 需要方言化的 `ON CONFLICT`，本传输直接拒绝；另硬编码 `?` 占位符且缺 `ORDER BY` | 需要按主键更新已有行，或接入 PostgreSQL/MySQL（计划 `0.8.0` 先补方言占位符与 `order_by`） | 按方言新增传输（`sqlite` / `postgres`）处理 upsert；通用传输提供可配置 `placeholder`/`order_by` |
 | 30 | `transport/csv.py` | 写入只有 `append` / `replace`；`upsert` / `insert_only` 在文件上没有语义，直接拒绝。Parquet / Excel 未做 | 需要按主键更新已有行，或要写 Excel | 方言化写入器（按格式新增传输）；Excel / Parquet 走 extras |
-| 31 | `scripts/scaffold.py`、`catalogs/` 领域目录 | 关系库反射生成声明、按领域聚合（forex / news）都未做；`catalogs/` 目前只有注册表 | 公司库表数量超过十几张，手写声明开始重复 | 反射 `information_schema` 生成 `datasets.py`，人工过一遍提交 |
-| 32 | `reader/csv.py` | 空串与 `null`/`NA` 一律当作缺失，无法表达「空字符串」与「NULL」的区别 | 出现区分二者的业务字段 | 增加 `null_tokens` 与 `empty_as_null` 配置，默认保持现状 |
-| 33 | `kernel/source.py::_records_from` | 写入前只校验列名与宽度，不校验值类型；`FLOAT` 列塞字符串要到驱动才报错 | 第一次因类型不符在驱动层报错且消息不可读 | 复用 `ParamSpec.coerce` 的类型规则做值校验，失败报 `ParamError` |
+| 31 | `catalogs/` 领域目录与反射脚手架 | 关系库反射生成声明、按领域聚合（forex / news）都未做；`catalogs/` 目前只有注册表 | 公司库表数量超过十几张，手写声明开始重复 | 反射 `information_schema` 生成 `datasets.py`，人工过一遍提交 |
+| 33 | `kernel/source.py::_records_from` | 写入前只校验列名与宽度，不校验值类型与 `Field.nullable=False`；`FLOAT` 列塞字符串要到驱动才报错 | `0.8.0`（非空校验已拍板；值类型校验按需补齐） | 读/写侧启用 `Field.nullable=False` 校验；值类型复用 `ParamSpec.coerce` 规则 |
 | 34 | `__main__.py` | `--params` 只收 JSON 字符串，不支持 stdin；没有 `write` 子命令 | 需要从 shell 灌数据 | 增加 `--params-file -` 与 `write` 子命令，复用同一注册表 |
 | 35 | `transport/csv.py` | 并发写不安全：`capabilities.thread_safe=False`，多线程或多进程同时追加没有锁，表头判断也可能撞车 | 两个任务同时往同一个落地文件写 | 提供「先写临时文件再合并」的批量入口，或让调用方按文件分片 |
 | 36 | `transport/csv.py` | 追加时用「文件非空即认为已有表头」的启发式；若已有文件的列顺序与声明不同，会写出错位的表 | 复用别人手工维护的 CSV | 写前读一次表头做比对，不一致时报错而不是追加 |
@@ -51,6 +48,8 @@
 | 40 | `kernel/source.py` | 783 行、22 个方法，同时承载读调度、写管道与观测聚合。风险不在行数而在改动半径：`_execute` 禁止覆写，写路径只能与读路径共用私有状态 | 下一次写路径变更（如 `#29` upsert 方言化），或再加第三条管道（同步 / CDC） | 抽 `kernel/write.py::WritePipeline`，`Source.write` 退化为 5 行委托；代价是跨文件传 6 个私有依赖，收益不足前不拆 |
 | 41 | `sources/*.py` | 四个源的构造器各自重复装配规则（`owns_transport` / `policies` / `encoder` 组合，10–16 行），「谁拥有传输」没有单点表达 | 写第五个源时仍要抄一遍，或装配规则变复杂 | 加 `kernel/assembly.py::assemble()` 或 `Wiring` dataclass；按 ADR-0010，第五个源出现时再判断差异是否真的可抽象 |
 | 42 | `transport/http.py` | 只消费 `next_url` 一种游标；`token` 与 `offset` 直接报错，须由调用方包传输或拆成静态步。offset 分页是金融数据 API 的主流（EIA、FRED），目前每个源都要自己写 `plan()` | 接第 3 家 offset 分页的供应商 | 让 `DatasetSpec` 声明 `paging={"offset_param": "offset", "size_param": "length"}`，`HttpTransport` 按声明消费 `Cursor.offset`；届时 offset 成为一等能力 |
+| 43 | `__main__.py`、`export/mcp.py` | CLI `--params` 与 MCP JSON 边界只能给 ISO 字符串，而 `ParamSpec.coerce()` 拒绝字符串传入 `DATE`/`DATETIME`，含日期参数的数据集目前无法从 CLI/MCP 直接调用 | `0.8.0` 落地 | 在 JSON 边界提供显式 ISO 8601 反序列化桥接函数，保持 Python 侧 `ParamSpec.coerce` 严格语义不变 |
+| 44 | `policy/`、`transport/sdk.py`、`transport/http.py` | `AuthManager` 用墙钟 `time.time`（易受 NTP 回拨影响）；OAuth2 缺 `client_secret_basic`；`SdkTransport` 无法透传 `TransportResponse.cursor`；HTTP 非 2xx 丢失服务端错误正文摘要 | `0.8.0` 落地 | 统一改用单调时钟、补 Basic 认证与 `Retry-After`、允许 SDK 透传响应对象、附带截断错误正文 |
 
 ## 2. 不属于欠账的取舍
 

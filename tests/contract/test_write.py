@@ -4,7 +4,7 @@
 # @Description: Contract tests for the write pipeline: batching, capability
 #               checks, retry safety and the receipt that proves what landed.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-14
 ################################################################################
 
 ################################################################################
@@ -29,6 +29,7 @@ from support import (
 
 # Local Modules
 from datainfra import (
+    AuthError,
     CapabilityError,
     DatasetSpec,
     ParamError,
@@ -37,10 +38,12 @@ from datainfra import (
     Record,
     Source,
     SourceSpec,
+    SpecError,
     TransportCapabilities,
     TransportError,
     TransportRequest,
     TransportResponse,
+    WriteError,
     WriteMode,
     WriteSpec,
 )
@@ -245,7 +248,7 @@ def test_http_write_posts_a_json_body() -> None:
     # 前面的用例都在假传输上跑，这一条才证明序列化与方法是通的
     server = get_server()
     source = _HttpWritable(
-        transport=HttpTransport(server.base_url),
+        transport=HttpTransport(server.base_url, proxies={}),
         reader=RecordsReader(BARS_SCHEMA),
         encoder=JsonRows(),
     )
@@ -259,6 +262,90 @@ def test_http_write_posts_a_json_body() -> None:
     # HTTP 的回执是文本：库不解析它，调用方自己 json.loads 即可
     assert receipt.rows_written == 2
     assert json.loads(receipt.payload)["accepted"] == 2
+    assert receipt.provenance.params == {"symbol": "AAA"}
+
+
+def test_replace_write_refuses_multiple_batches() -> None:
+    """
+    Verify REPLACE rejects inputs wider than ``max_batch_rows``.
+    """
+    # 多批 REPLACE 会让后批覆盖前批、静默丢数据，必须在发请求前直接拒绝
+    transport = _WriteTransport([_ack()])
+    source = _ReplaceBarsSource(
+        transport=transport,
+        reader=RecordsReader(BARS_SCHEMA),
+        encoder=JsonRows(),
+    )
+
+    with pytest.raises(SpecError, match="REPLACE"):
+        source.write("equity.bars", list(FIVE_ROWS), symbol="AAA")
+
+    assert transport.writes == []
+
+
+def test_multi_batch_write_derives_distinct_idempotency_keys_and_steps() -> None:
+    """
+    Verify each batch receives a distinct idempotency key and step index.
+    """
+    # 多批复用同一个键会被服务端当成重放而丢弃后续批次；step 必须随批次递增
+    transport = _WriteTransport([_ack()])
+    source = _appendable(transport)
+
+    receipt = source.write(
+        "equity.bars", list(FIVE_ROWS), idempotency_key="job-42", symbol="AAA"
+    )
+
+    assert receipt.batches == 3
+    assert [req.headers["Idempotency-Key"] for req in transport.writes] == [
+        "job-42:0",
+        "job-42:1",
+        "job-42:2",
+    ]
+    assert [req.step for req in transport.writes] == [0, 1, 2]
+    assert receipt.provenance.params == {"symbol": "AAA"}
+
+
+def test_write_refreshes_expired_token_once_and_preserves_idempotency_key() -> None:
+    """
+    Verify write recovers from a 401 by renewing the credential once.
+    """
+    # 写路径与读路径保持对称：令牌临期被拒时续期一次，并保留幂等键头部
+    auth = _RenewableAuth()
+    transport = _WriteTransport([AuthError("expired"), _ack()])
+    source = WritableBarsSource(
+        transport=transport,
+        reader=RecordsReader(BARS_SCHEMA),
+        encoder=JsonRows(),
+        policies=Policies(auth=auth),
+    )
+
+    receipt = source.write(
+        "equity.bars",
+        [{"symbol": "AAA", "close": 1.0}],
+        idempotency_key="k1",
+        symbol="AAA",
+    )
+
+    assert auth.refreshes == 1
+    assert receipt.provenance.physical_requests == 2
+    assert receipt.provenance.retries == 1
+    assert transport.writes[0].headers["Authorization"] == "Bearer token-2"
+    assert transport.writes[0].headers["Idempotency-Key"] == "k1"
+
+
+def test_unexpected_encoder_error_is_wrapped_as_write_error() -> None:
+    """
+    Verify a failing encoder surfaces as :class:`WriteError`.
+    """
+    # 编码器抛出非本库异常时应收敛进错误树，不向调用方泄漏裸异常
+    source = WritableBarsSource(
+        transport=_WriteTransport([_ack()]),
+        reader=RecordsReader(BARS_SCHEMA),
+        encoder=_BrokenEncoder(),
+    )
+
+    with pytest.raises(WriteError, match="cannot encode rows"):
+        source.write("equity.bars", [{"symbol": "AAA", "close": 1.0}], symbol="AAA")
 
 
 def _ack() -> TransportResponse:
@@ -316,6 +403,91 @@ def _appendable(transport: _WriteTransport) -> Source:
 ################################################################################
 # Module Classes
 ################################################################################
+class _ReplaceBarsSource(Source):
+    """
+    Source whose dataset uses REPLACE with a small batch ceiling.
+    """
+
+    ############################################################################
+    # Class Attributes
+    ############################################################################
+    spec = SourceSpec(id="replaceable", description="Replace mode source.")
+    datasets = (
+        DatasetSpec(
+            name="equity.bars",
+            kind=BARS_SPEC.kind,
+            output=BARS_SCHEMA,
+            params=BARS_SPEC.params,
+            write=WriteSpec(mode=WriteMode.REPLACE, max_batch_rows=2),
+        ),
+    )
+
+
+class _RenewableAuth:
+    """
+    Minimal renewable authenticator for testing write-path 401 refresh.
+    """
+
+    ############################################################################
+    # Constructor Method
+    ############################################################################
+    def __init__(self) -> None:
+        """
+        Start with the first token version.
+        """
+        self._version = 1
+        self.refreshes = 0
+
+    ############################################################################
+    # Core Instance Methods
+    ############################################################################
+    def headers(self) -> dict[str, str]:
+        """
+        Return the current bearer header.
+
+        :return: Authorization header for the active token version.
+        """
+        return {"Authorization": f"Bearer token-{self._version}"}
+
+    def query(self) -> dict[str, str]:
+        """
+        Return no query credentials.
+
+        :return: Empty mapping.
+        """
+        return {}
+
+    def refresh(self) -> bool:
+        """
+        Advance to a new token version.
+
+        :return: Always ``True``.
+        """
+        self._version += 1
+        self.refreshes += 1
+        return True
+
+
+class _BrokenEncoder:
+    """
+    Encoder that always fails with a bare runtime error.
+    """
+
+    ############################################################################
+    # Core Instance Methods
+    ############################################################################
+    def encode(self, rows: Sequence[Record], spec: DatasetSpec) -> Any:
+        """
+        Raise an unexpected exception.
+
+        :param rows: Unused rows.
+        :param spec: Unused declaration.
+        :return: Never returns.
+        :raises RuntimeError: Always.
+        """
+        raise RuntimeError("encoder exploded")
+
+
 class _AppendBarsSource(Source):
     """
     Source whose dataset only appends, so writes are not idempotent.

@@ -12,8 +12,10 @@
     "reader:xml",
     "transport:callable",
     "transport:csv",
+    "transport:file",
     "transport:http",
     "transport:memory",
+    "transport:sdk",
     "transport:sql"
   ],
   "witnesses": [
@@ -167,6 +169,35 @@
         "transport": "transport:csv",
         "reader": "reader:csv",
         "encoder": "encoder:table"
+      }
+    },
+    {
+      "name": "w_file_csv",
+      "parts": {
+        "transport": "transport:file",
+        "reader": "reader:csv"
+      }
+    },
+    {
+      "name": "w_file_json",
+      "parts": {
+        "transport": "transport:file",
+        "reader": "reader:json"
+      }
+    },
+    {
+      "name": "w_sdk_records",
+      "parts": {
+        "transport": "transport:sdk",
+        "reader": "reader:records"
+      }
+    },
+    {
+      "name": "w_sdk_json_retry",
+      "parts": {
+        "transport": "transport:sdk",
+        "reader": "reader:json",
+        "policy": "policy:retry"
       }
     }
   ]

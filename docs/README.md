@@ -1,6 +1,6 @@
 # datainfra · 交接文档入口
 
-> 状态：可用（P4 出口与写回，双向文件管道）｜最后核对：2026-12-02｜对应提交：未提交
+> 状态：已上线 PyPI（0.7.2 打包就绪）｜最后核对：2026-12-16｜对应提交：v0.7.2
 
 ## 这个库是什么
 
@@ -12,7 +12,7 @@
 
 ## 当前状态
 
-**P4 已完成：写回管道、SDK 适配、pandas/JSONL/MCP 出口、注册表与 CLI；六个可运行示例在 `examples/`。**
+**P0–P5 全部完成（`0.7.0`/`0.7.1` 已上线 PyPI）；当前处于 `0.7.2` 复审加固阶段（全量 P0 安全与数据缺陷已修，308 例通过，分支覆盖率 89.5%）；七个可运行示例在 `examples/`。**
 
 ```mermaid
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
     P2B["P2b 写回与 SDK<br/>✅ 已完成"]:::done
     P3["P3 策略与观测<br/>✅ 已完成"]:::done
     P4["P4 出口与领域<br/>✅ 已完成"]:::done
-    P5["P5 发布 PyPI"]:::todo
+    P5["P5 发布 PyPI<br/>✅ 已完成"]:::done
     P0 --> P1 --> P2 --> P2B --> P3 --> P4 --> P5
     classDef done fill:#EAF3DE,stroke:#3B6D11,color:#173404
     classDef todo fill:#F1EFE8,stroke:#888780,color:#2C2C2A
@@ -53,8 +53,8 @@ flowchart LR
 | 策略：重试 / 限流 / 鉴权 | ✅ 可用 | `datainfra.policy` |
 | 出口：pandas / JSONL / MCP 描述 | ✅ 可用 | `datainfra.export` |
 | 注册表与命令行 | ✅ 可用 | `SourceRegistry`、`python -m datainfra` |
-| 可运行示例 | ✅ 六个 | `examples/` |
-| PyPI 发布 | ⛔ 未实现 | P5 |
+| 可运行示例 | ✅ 七个 | `examples/` |
+| PyPI 发布 | ✅ 已上线（0.7.2） | `.github/workflows/publish.yml` |
 
 ## 开发命令
 
@@ -73,7 +73,7 @@ flowchart LR
 .venv/Scripts/python .workbuddy/skills/python-dev-standard/scripts/check_style.py src tests scripts examples
 .venv/Scripts/ruff format --check . && .venv/Scripts/ruff check .
 .venv/Scripts/mypy
-.venv/Scripts/python -m pytest -q --cov                  # 281 例；覆盖率阈值 85% 由配置提供
+.venv/Scripts/python -m pytest -q --cov                  # 308 例；覆盖率阈值 85% 由配置提供
                                                           # 定向调试可去掉 --cov，只跑单个文件
 ```
 
@@ -117,7 +117,8 @@ CI 没装」的假绿，也让 CI 与用户 `pip install datainfra[extra]` 走�
 | [`notes/design-v1.md`](notes/design-v1.md) | 六根轴、六条不变量、P0–P5 计划 | 改设计之前 |
 | [`notes/adding-a-source.md`](notes/adding-a-source.md) | 新源放哪、拆几个文件、如何离线验证 | 接新供应商之前 |
 | [`notes/for-agents.md`](notes/for-agents.md) | 面向 Agent 的用法：全量签名、决策表、骨架、陷阱、领域建议 | 用本库搭新项目时 |
-| [`notes/review-0.7.md`](notes/review-0.7.md) | 发布前复审：已修 3 项、待决 4 项、安全复核 | 发布前 / 想知道为什么这么改 |
+| [`notes/review-0.7.1.md`](notes/review-0.7.1.md) | 0.7.1 全量复审：18 项分级问题、决策记录与两批演进方案 | 了解 0.7.2 修复逻辑与 0.8.0 规划 |
+| [`notes/review-0.7.md`](notes/review-0.7.md) | 0.7 发布前复审：已修 3 项、待决 4 项、安全复核 | 了解早期 0.7 发布决策 |
 | [`notes/security.md`](notes/security.md) | 安全基线：控制清单 + 已接受风险 + 不做的事 | 改传输、鉴权、文件路径之前 |
 | [`notes/release.md`](notes/release.md) | 发布流程：Trusted Publishing 配置、标签、演练、回滚 | 每次发版之前 |
 | [`notes/legacy-review.md`](notes/legacy-review.md) | 前身库 15 条失效与证据 | 想「照着旧库抄一下」之前 |
@@ -131,6 +132,7 @@ CI 没装」的假绿，也让 CI 与用户 `pip install datainfra[extra]` 走�
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-12-14 | `0.7.2` 筹备（Batch 1）：修 6 项 P0（多批 REPLACE 守卫、多批幂等键派生、HTTP 先序列化再签名、查询串合并、TokenClient 协议与重定向加固、路径编码与 `next_url` 端口/降级守卫）+ 写路径 401 续期 + CSV/XML/JSON/CLI 修复 + 17 机制 24 见证 + 文档同步，308 例（89.5%） |
 | 2026-12-03 | `0.7.1`：offset 游标改为报错（此前静默重复第一页）、面向 Agent 的使用指南，282 例 |
 | 2026-12-02 | 批次转换方法、`ExportError` 补进门面、CSV 公式防护、token 游标护栏，262 例 |
 | 2026-12-02 | CSV 双向管道、`PageLimitError`、JSON 字段映射、供应商新源模板，251 例 |
@@ -158,5 +160,5 @@ CI 没装」的假绿，也让 CI 与用户 `pip install datainfra[extra]` 走�
 - **回执不解析服务端响应**：`WriteReceipt.payload` 原样保留，HTTP 下是文本，需要调用方自己 `json.loads`。
 - **pandas 未纳入类型检查**：`datainfra[pandas]` 装的是无 stub 版本，用 `# type: ignore[import-untyped]` 豁免。
 - **相对 Link 地址不支持**：`transport/http.py` 只认绝对 URL 的 `Link` 头（tech-debt #21）。
-- **覆盖率阈值 85%（分支）**：门禁命令是 `pytest -q --cov`，当前 88%；不带 `--cov` 时只跑测试，方便定向调试。
+- **覆盖率阈值 85%（分支）**：门禁命令是 `pytest -q --cov`，当前 89.5%；不带 `--cov` 时只跑测试，方便定向调试。
 - **pre-commit 已安装**：四个钩子（ruff / ruff-format / 两道自制门禁），`pre-commit run --all-files` 已验证通过。

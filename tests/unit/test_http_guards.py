@@ -5,7 +5,7 @@
 #               response is allowed to send the next request, when a credential
 #               may travel, and how status codes map onto the error tree.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-14
 ################################################################################
 
 ################################################################################
@@ -260,3 +260,25 @@ def test_http_refuses_an_offset_cursor() -> None:
 
     with pytest.raises(SpecError, match="offset cursor"):
         transport.prepare(_request(cursor=Cursor(offset=100)))
+
+
+def test_next_url_on_another_port_is_refused() -> None:
+    """
+    Verify pagination cannot hop to another port on the same host.
+    """
+    # 同主机换端口可能是同一台机器上的另一个服务，凭据不该跟过去
+    with pytest.raises(TransportError, match="host"):
+        _transport("https://api.example.com:443").prepare(
+            _request(cursor=Cursor(next_url="https://api.example.com:8443/p2"))
+        )
+
+
+def test_next_url_https_to_http_downgrade_is_refused() -> None:
+    """
+    Verify an https origin cannot paginate into plain http.
+    """
+    # https 降级到 http 会让凭据改走明文，与重定向护栏保持同一标准
+    with pytest.raises(TransportError, match="clear text"):
+        _transport("https://api.example.com:8443").prepare(
+            _request(cursor=Cursor(next_url="http://api.example.com:8443/p2"))
+        )

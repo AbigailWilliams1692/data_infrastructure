@@ -5,7 +5,7 @@
 #               backoff, retry, quota, credential resolution and the
 #               credential engine.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-14
 ################################################################################
 
 ################################################################################
@@ -13,7 +13,9 @@
 ################################################################################
 # Standard Libraries
 from collections.abc import Mapping
+from email.message import Message
 from typing import Any
+from urllib.request import Request
 
 # Third-Party Libraries
 import pytest
@@ -30,6 +32,7 @@ from datainfra.policy import (
     UrllibTokenClient,
     resolve_credential,
 )
+from datainfra.policy.engine.token_client import _SameOriginRedirectHandler
 from datainfra.policy.schemes.base import AuthResult, TokenClient
 
 
@@ -436,6 +439,45 @@ def test_token_endpoint_on_https_is_allowed_by_the_guard() -> None:
     """
     # 这里只断言「没有在守卫处被拦」，真正的网络错误由下一层抛出
     with pytest.raises((AuthError, RateLimitError)) as caught:
-        UrllibTokenClient(timeout=0.001).post_form("https://127.0.0.1:9/token", {})
+        UrllibTokenClient(timeout=0.001, proxies={}).post_form(
+            "https://127.0.0.1:9/token", {}
+        )
 
     assert "plain http" not in str(caught.value)
+
+
+def test_token_endpoint_refuses_file_scheme_even_on_localhost() -> None:
+    """
+    Verify ``file://localhost/...`` cannot slip past the loopback allowance.
+    """
+    # 先校验协议族再谈回环放行，否则 file://localhost 会直接读本地文件
+    with pytest.raises(AuthError, match="unsupported scheme"):
+        UrllibTokenClient().post_form("file://localhost/etc/passwd", {})
+
+
+def test_token_redirect_refuses_cross_host_and_downgrade() -> None:
+    """
+    Verify token requests never follow cross-host or https-to-http redirects.
+    """
+    # 令牌请求携带长期密钥，跨主机或降级重定向都必须直接拦截
+    handler = _SameOriginRedirectHandler()
+    request = Request("https://auth.example.com:8443/token")
+
+    with pytest.raises(AuthError, match="cross-host"):
+        handler.redirect_request(
+            request,
+            None,
+            302,
+            "Found",
+            Message(),
+            "https://evil.example.net:8443/token",
+        )
+    with pytest.raises(AuthError, match="https-to-http"):
+        handler.redirect_request(
+            request,
+            None,
+            302,
+            "Found",
+            Message(),
+            "http://auth.example.com:8443/token",
+        )

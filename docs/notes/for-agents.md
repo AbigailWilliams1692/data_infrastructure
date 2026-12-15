@@ -1,7 +1,7 @@
 # 面向 Agent 的使用指南
 
 > 读者：用 `datainfra` 搭建数据平台的 AI Agent。人类向的说明见根目录 `README.md`。
-> 版本：0.7.x｜最后核对：2026-12-03
+> 版本：0.7.2+｜最后核对：2026-12-14
 >
 > 读法：§1 是全量 API 面（照抄即可，不要凭记忆猜签名）；§2 是决策表；§3 是可运行骨架；
 > §4 是会被踩的坑（先看这节，能省掉一半调试）；§5–§6 是建平台与领域建议。
@@ -34,17 +34,17 @@ Source.catalog() -> Catalog        # .names() / .get(name) -> DatasetSpec
 ### 1.2 声明类型
 
 ```python
-DatasetSpec(name, kind, output, params=(), description="", locator=None, write=None)
+DatasetSpec(name, kind, output, params=(), description="", locator="", write=None)
 ParamSpec(name, type, required=False, description="")
 Field(name, type, nullable=True)
-WriteSpec(mode, max_batch_rows=500, key_fields=(), method="", description="")
+WriteSpec(mode, max_batch_rows=500, key_fields=(), method="POST", description="")
 ```
 
 | 枚举 | 取值 | 用途 |
 |---|---|---|
-| `FieldType` | `string` `integer` `float` `boolean` `datetime` `date` `json` | 列类型，解码后逐列校验 |
+| `FieldType` | `string` `integer` `float` `boolean` `datetime` `date` `json` | 列类型声明；`CsvReader` 按此做类型转换，其余解码器保留载荷原生类型，内核校验列签名一致性 |
 | `Kind` | `snapshot` 当前值无时间轴 · `series` 实体+时间 · `table` 业务键 · `document` 追加文档 · `point_series` 位置+时间 | 决定默认分页/去重/增量语义 |
-| `WriteMode` | `append` `upsert` `replace` `insert_only` | 传输不支持的模式会报 `CapabilityError` |
+| `WriteMode` | `append` `upsert` `replace` `insert_only` | 传输不支持的模式会报 `CapabilityError` / `SpecError`；`replace` 不允许多批拆分 |
 
 `locator` 是「在哪」：HTTP 路径模板（`/repos/{owner}/{repo}/issues`）、文件名、表名。
 模板里的 `{name}` 会被同名**参数**填掉，剩下的参数走查询串 / 列过滤。
@@ -78,7 +78,7 @@ WriteReceipt: dataset, mode, batches, rows_written, provenance, payload
 |---|---|---|
 | `RestJsonSource` | `base_url`, `*, timeout, headers, datasets, records_path="$", field_map=None, transport, policies, max_steps=100` | JSON over HTTP；`records_path` 用 `$.data.items` 这种点路径 |
 | `CsvFileSource` | `root`, `*, datasets, policies, transport` | 本地 CSV，读 + 追加（`WriteSpec(APPEND)`） |
-| `SqliteSource` | `connection`（自己开的 `sqlite3.Connection`）, `*, page_size=500, policies` | SQL 读 + 写（append/upsert/replace/insert_only） |
+| `SqliteSource` | `connection`（自己开的 `sqlite3.Connection`）, `*, page_size=500, policies` | Chinook 样本源（`chinook.tracks`，仅 `append`/`insert_only`）；自定义表请写 `Source` 子类 + `SqlTransport` |
 | `RssSource` | `feed_url`, `*, item_tag="item", timeout, field_map, dataset_name="news.items", ...` | RSS / Atom |
 
 ### 1.5 策略
@@ -87,13 +87,13 @@ WriteReceipt: dataset, mode, batches, rows_written, provenance, payload
 Policies(retry=RetryPolicy(max_attempts=3, backoff=Backoff()), rate_limit=TokenBucket(rate, burst), auth=...)
 ```
 
-| 鉴权方案 | 构造 |
+| 鉴权方案 | 构造（须包一层 `AuthManager` 再传给 `Policies(auth=...)`） |
 |---|---|
-| API Key | `ApiKey(Secret("k"), header="X-API-Key")` 或 `ApiKey(secret, query_param="api_key")` |
-| Bearer | `Bearer(Secret("token"))` |
-| Basic | `Basic("user", Secret("pw"))` |
-| OAuth2 | `OAuth2ClientCredentials(token_url, client_id, Secret("secret"), scope)` + `oauth2_manager(...)` |
-| HMAC | `HmacSignature(Secret("s"), key_id="kid")` |
+| API Key | `AuthManager(ApiKey(Secret("k"), header="X-API-Key"))` 或 `AuthManager(ApiKey(secret, query_param="api_key"))` |
+| Bearer | `AuthManager(Bearer(Secret("token")))` |
+| Basic | `AuthManager(Basic("user", Secret("pw")))` |
+| OAuth2 | `oauth2_manager(OAuth2ClientCredentials(token_url, client_id, Secret("secret"), scope))` |
+| HMAC | `HmacSignature(Secret("s"), key_id="kid")`（传给 `HttpTransport(signer=...)`，不走 `Policies.auth`） |
 
 凭据从哪来：`resolve_credential(source="eia", name="api_key")`，查找顺序是显式值 → 环境变量
 `DATAINFRA_EIA_API_KEY`（命名规则见 `policy.env_variable`）。**永远不要把凭据写进代码或声明**。
@@ -151,7 +151,10 @@ SETTLEMENTS = DatasetSpec(
         Field(name="settle", type=FieldType.FLOAT),
         Field(name="volume", type=FieldType.INTEGER),
     )),
-    params=(ParamSpec(name="start", type=FieldType.DATE, required=True),),
+    params=(
+        ParamSpec(name="contract", type=FieldType.STRING, required=True),
+        ParamSpec(name="start", type=FieldType.DATE, required=True),
+    ),
     locator="/futures/{contract}/settlements",
 )
 
@@ -169,11 +172,11 @@ print(batch.row_count, batch.to_records()[0], batch.provenance.as_dict())
 
 ```python
 from datainfra import Policies, Secret
-from datainfra.policy import ApiKey, Backoff, RetryPolicy, TokenBucket
+from datainfra.policy import ApiKey, AuthManager, Backoff, RetryPolicy, TokenBucket
 
 policies = Policies(
-    auth=ApiKey(Secret("..."), header="X-API-Key"),   # 或用 resolve_credential 从环境变量取
-    rate_limit=TokenBucket(rate=5, burst=5),          # 每秒 5 次，允许突发 5
+    auth=AuthManager(ApiKey(Secret("..."), header="X-API-Key")),  # 或用 resolve_credential 从环境变量取
+    rate_limit=TokenBucket(rate=5, burst=5),                      # 每秒 5 次，允许突发 5
     retry=RetryPolicy(max_attempts=4, backoff=Backoff(base=0.5, factor=2.0)),
 )
 source = RestJsonSource("https://api.example.com/v1", datasets=(SPEC,), policies=policies)
@@ -242,22 +245,27 @@ from datainfra.sources import SqliteSource
 connection = sqlite3.connect("market.db")
 source = SqliteSource(connection)
 
-rows = [{"TradeDate": "2026-12-01", "Contract": "NGZ26", "Settle": 3.412}]
-receipt = source.write("db.settlements", rows, idempotency_key="ng-2026-12-01")
+# SqliteSource 内置 chinook.tracks（列名按声明 schema 的 snake_case 传，TableRows 会映回表列名）
+# 写自定义表请继承 Source + 注入 SqlTransport + TableRows
+rows = [{"track_id": 10, "name": "demo", "album_id": 1, "unit_price": 1.29}]
+receipt = source.write("chinook.tracks", rows, idempotency_key="demo-batch-1")
 print(receipt.rows_written, receipt.batches, receipt.mode)
 ```
 
 - 重放安全的模式（`replace` / `upsert` / 带 `idempotency_key`）才会自动重试；
   `append` 重放会产生重复行，内核默认不重试；
+- 多批写入时，`idempotency_key` 会自动派生为 `<key>:0`、`<key>:1`…，避免后续批次被服务端误当重放；
+- `WriteMode.REPLACE` 要求单批原子替换：传入行数超过 `max_batch_rows` 会直接抛 `SpecError`（避免后批覆盖前批）；
 - 写入值是**按声明列顺序**取的，多一列少一列都会被拒（`ParamError`）。
 
 ### 3.6 注册表 + CLI / MCP
 
 ```python
 # my_platform/registry.py —— 唯一被 CLI 与 Agent 发现的入口
+# 默认工厂名为 build_registry（如需改名，CLI 传 --factory <name>）
 from datainfra.catalogs import SourceRegistry
 
-def build() -> SourceRegistry:
+def build_registry() -> SourceRegistry:
     return SourceRegistry().register("ng", make_ng_source).register("eia", make_eia_source)
 ```
 
@@ -265,11 +273,13 @@ def build() -> SourceRegistry:
 datainfra --module my_platform.registry catalog
 datainfra --module my_platform.registry tools                  # MCP 工具描述（JSON）
 datainfra --module my_platform.registry fetch \
-  --source ng --dataset ng.settlements --params '{"start": "2026-12-01"}' --format jsonl
+  --source ng --dataset ng.settlements --params '{"contract": "NGZ26"}' --format jsonl
 ```
 
-`tool_specs(registry)` 直接产出可以被 LLM 当函数调用的描述——**这是把源接进 Agent 的最短路径**，
+`registry_tool_specs(registry)`（单源用 `tool_specs(source.catalog())`）直接产出可以被 LLM 当函数调用的描述——**这是把源接进 Agent 的最短路径**，
 不要另写一套 schema。
+
+> 注意（`0.7.2`）：CLI `--params` 经 `json.loads()` 解析，目前暂不把字符串自动转成 `date`/`datetime`（计划在 `0.8.0` 补 JSON 边界反序列化桥接）；若数据集含 `DATE`/`DATETIME` 参数，当前请从 Python 代码调用。
 
 ## 4. 陷阱（按踩坑频率排序）
 

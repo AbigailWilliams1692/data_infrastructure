@@ -3,7 +3,7 @@
 # @File Path: src/datainfra/reader/xml.py
 # @Description: Reader for XML payloads: RSS and Atom item extraction.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-14
 ################################################################################
 
 ################################################################################
@@ -148,9 +148,17 @@ class XmlReader:
         :param element: Item element.
         :return: Child local names mapped to their text, stripped.
         """
-        # 只有直接子节点参与建行；再深的嵌套结构留给专门的解码器
+        # 只有直接子节点参与建行；Atom 的 <link href="..."/> 无正文，回退读 href 属性
         mapping: dict[str, Any] = {}
         for child in element:
-            text = child.text
-            mapping[_local_name(child.tag)] = text.strip() if text else None
+            name = _local_name(child.tag)
+            text = child.text.strip() if child.text else ""
+            if text:
+                mapping[name] = text
+            elif "href" in child.attrib:
+                href = child.attrib["href"].strip() or None
+                if name not in mapping or child.attrib.get("rel") == "alternate":
+                    mapping[name] = href
+            elif name not in mapping:
+                mapping[name] = None
         return mapping

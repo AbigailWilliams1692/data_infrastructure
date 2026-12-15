@@ -5,7 +5,7 @@
 #               the kernel, encoded, appended by the transport, read back by the
 #               same source.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-14
 ################################################################################
 
 ################################################################################
@@ -13,6 +13,7 @@
 ################################################################################
 # Standard Libraries
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -207,17 +208,17 @@ def test_sqlite_rows_land_in_a_csv_file(tmp_path: Path) -> None:
     :param tmp_path: Temporary directory.
     """
     # 「取数 → 落本地文件」是最常见的组合，两个源必须共用一条写管道
-    connection = sqlite3.connect(":memory:")
-    connection.execute(
-        "CREATE TABLE Track "
-        "(TrackId INTEGER, Name TEXT, AlbumId INTEGER, UnitPrice REAL)"
-    )
-    connection.executemany(
-        "INSERT INTO Track VALUES (?,?,?,?)",
-        [(1, "one", 1, 0.99), (2, "two", 1, 1.29)],
-    )
-    sqlite_source = SqliteSource(connection)
-    batch = sqlite_source.fetch("chinook.tracks")
+    with closing(sqlite3.connect(":memory:")) as connection:
+        connection.execute(
+            "CREATE TABLE Track "
+            "(TrackId INTEGER, Name TEXT, AlbumId INTEGER, UnitPrice REAL)"
+        )
+        connection.executemany(
+            "INSERT INTO Track VALUES (?,?,?,?)",
+            [(1, "one", 1, 0.99), (2, "two", 1, 1.29)],
+        )
+        sqlite_source = SqliteSource(connection)
+        batch = sqlite_source.fetch("chinook.tracks")
 
     csv_source = CsvFileSource(tmp_path, datasets=(SNAPSHOT,))
     rows = [

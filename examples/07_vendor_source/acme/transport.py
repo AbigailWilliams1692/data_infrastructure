@@ -5,7 +5,7 @@
 #               Acme hands the next page token in the response body, while the
 #               pipeline expects it on the response cursor.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-14
 ################################################################################
 
 """把 Acme 的翻页怪癖收进传输：正文里的 token → 端口上的游标。
@@ -30,7 +30,7 @@ from dataclasses import replace
 from typing import Any, Final
 
 # Local Modules
-from datainfra import Cursor, TransportCapabilities, TransportRequest, TransportResponse
+from datainfra import Cursor, TransportRequest, TransportResponse
 from datainfra.contract.ports import Transport
 
 ################################################################################
@@ -57,12 +57,6 @@ class AcmeTransport:
     """
 
     ############################################################################
-    # Class Attributes
-    ############################################################################
-    # 只是转调，不持有可变状态；重试归属由内层决定，内核照旧看内层声明
-    capabilities = TransportCapabilities()
-
-    ############################################################################
     # Constructor Method
     ############################################################################
     def __init__(self, inner: Transport, *, cursor_param: str = CURSOR_PARAM) -> None:
@@ -72,6 +66,8 @@ class AcmeTransport:
         :param inner: Transport that actually moves the bytes.
         :param cursor_param: Query parameter Acme expects on the next request.
         """
+        # 装饰器不改变内层并发与重试归属，直接沿用内层声明的能力
+        self.capabilities = inner.capabilities
         self._inner = inner
         self._cursor_param = cursor_param
 

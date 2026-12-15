@@ -4,7 +4,7 @@
 # @Description: Reader for comma separated text. CSV carries no types, so this
 #               reader converts each value according to the declaration.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-14
 ################################################################################
 
 ################################################################################
@@ -13,6 +13,7 @@
 # Standard Libraries
 import csv
 import io
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -27,8 +28,8 @@ from datainfra.contract.records import DecodedPage, FieldType, Record, Schema
 ################################################################################
 # Module Constants
 ################################################################################
-# 空字段与显式空值是两回事，但在 CSV 里无法区分，统一当作缺失
-_NULL_TOKENS: Final[frozenset[str]] = frozenset({"", "null", "none", "na"})
+# 默认只有空串视作缺失；NA / null 等字面量保留给下游清洗，必要时经 null_tokens 显式开启
+_DEFAULT_NULL_TOKENS: Final[frozenset[str]] = frozenset()
 
 # 布尔字段接受的写法：各家导出的惯例，全小写比较
 _TRUE_TOKENS: Final[frozenset[str]] = frozenset({"true", "1", "yes", "y"})
@@ -52,6 +53,9 @@ class CsvReader:
     :param field_map: Column name mapped to CSV header; identity by default.
     :param delimiter: Field separator.
     :param coerce: Whether values are converted to their declared types.
+    :param null_tokens: Extra case-insensitive tokens treated as ``None`` on
+        top of the empty string. Empty by default so literal strings such as
+        ``"NA"`` or ``"null"`` stay untouched for downstream cleaning.
     """
 
     ############################################################################
@@ -61,6 +65,7 @@ class CsvReader:
     field_map: Mapping[str, str] = field(default_factory=dict)
     delimiter: str = ","
     coerce: bool = True
+    null_tokens: frozenset[str] = _DEFAULT_NULL_TOKENS
 
     ############################################################################
     # Core Instance Methods
@@ -88,9 +93,20 @@ class CsvReader:
         # 交给 csv 模块解析引号与转义，自己 split 会在第一个带逗号的字段上出错；
         # delimiter 必须按关键字传，DictReader 的第二个位置参数是 fieldnames
         try:
-            items = list(csv.DictReader(io.StringIO(text), delimiter=self.delimiter))
+            reader = csv.DictReader(io.StringIO(text), delimiter=self.delimiter)
+            items = list(reader)
         except csv.Error as error:
             raise DecodeError(f"malformed csv for {spec.name!r}: {error}") from error
+
+        # 即使文件只有表头没有数据行，也要核对列名是否漂移，避免 0 行掩盖缺列
+        if reader.fieldnames is not None:
+            headers = set(reader.fieldnames)
+            for column in target.fields:
+                key = self.field_map.get(column.name, column.name)
+                if key not in headers:
+                    raise DecodeError(
+                        f"missing column {key!r} for {column.name!r} in {spec.name!r}"
+                    )
 
         rows = tuple(
             self._record(item, target, spec, index) for index, item in enumerate(items)
@@ -113,6 +129,12 @@ class CsvReader:
         :return: Record in declaration order.
         :raises DecodeError: If a header is missing or a value is malformed.
         """
+        # 超出表头宽度的多余单元格会被 DictReader 挂在 None 键下，不能静默丢弃
+        if None in item:
+            raise DecodeError(
+                f"row {index} of {spec.name!r} has extra columns beyond the header"
+            )
+
         # 按声明顺序取值，记录只承载位置化的值
         values: list[Any] = []
         for column in target.fields:
@@ -142,11 +164,17 @@ class CsvReader:
         if not self.coerce or raw is None:
             return raw
 
-        text = raw.strip()
-        if text.lower() in _NULL_TOKENS:
+        # 空串固定表示缺失；字符串列不裁空白也不把 NA/null 当缺失，留给下游清洗
+        if raw == "":
             return None
         if field_type is FieldType.STRING:
-            return text
+            if self.null_tokens and raw.lower() in self.null_tokens:
+                return None
+            return raw
+
+        text = raw.strip()
+        if text == "" or (self.null_tokens and text.lower() in self.null_tokens):
+            return None
 
         try:
             return self._convert(text, field_type)
@@ -175,11 +203,17 @@ class CsvReader:
                 return False
             raise ValueError(text)
         if field_type is FieldType.INTEGER:
-            return int(float(text))
+            # 直接 int(text)：走 float 会静默截断 "1.9" 并丢失 64 位大整数精度
+            return int(text)
         if field_type is FieldType.FLOAT:
             return float(text)
         if field_type is FieldType.DATE:
             return date.fromisoformat(text)
         if field_type is FieldType.DATETIME:
-            return datetime.fromisoformat(text)
+            parsed = datetime.fromisoformat(text)
+            if parsed.tzinfo is None:
+                raise ValueError("datetime must be timezone-aware")
+            return parsed
+        if field_type is FieldType.JSON:
+            return json.loads(text)
         return text
