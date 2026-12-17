@@ -1,6 +1,6 @@
 # 安全基线
 
-> 状态：生效｜最后核对：2026-12-14｜适用版本：0.7.x
+> 状态：生效｜最后核对：2026-12-17｜适用版本：0.9.x
 > 本文记录**当前生效的控制**与**已接受的风险**。改动其中任何一条，都要同时改这里和对应的测试。
 
 `datainfra` 是库，不是服务：它不监听端口、不做认证、不存数据。威胁模型因此集中在三处——
@@ -14,8 +14,8 @@
 | --- | --- | --- | --- |
 | 分页地址 | 响应里的 `Link` 头（`next_url`） | `http.py::_check_next_url`：只允许 http/https；拒绝 URL 内 userinfo；复用 `_same_host()` 拒绝跨主机与跨端口；拒绝 https→http 降级 | `test_http_guards.py`（6 例） |
 | 路径模板参数 | 业务参数含 `/`、`?`、`#`、`..` | `http.py::_render_locator`：占位符值统一 `quote(str(val), safe="")` 百分号编码，防止路径穿越与查询串注入 | `test_transports.py`（1 例） |
-| 重定向 | 302/307 的目标地址 | `_SameHostRedirectHandler`：跨主机/跨端口拒绝；https→http 降级拒绝；非 http(s) 拒绝 | `test_http_guards.py`（3 例） |
-| 凭据传输 | 调用方把源指向 http | `_check_cleartext`：带凭据的请求禁止走非回环 http；头部与合并后的最终查询串两条通道都查 | `test_http_guards.py`（4 例） |
+| 重定向 | 302/303/307 的目标地址 | `_SameHostRedirectHandler`（`http.py`）与 `_send_with_redirects` / `_check_redirect`（`httpx.py`，强制 `follow_redirects=False`）：跨主机/跨端口拒绝；https→http 降级拒绝；非 http(s) 拒绝；上限 10 跳 | `test_http_guards.py`、`test_v090_features.py` |
+| 凭据传输 | 调用方把源指向 http | `_check_cleartext`（`http.py` 与 `httpx.py` 共用）：带凭据的请求禁止走非回环 http；头部与合并后的最终查询串两条通道都查 | `test_http_guards.py`、`test_v090_features.py` |
 | 日志与错误消息 | 参数里带 token 的 URL | `_printable_url` 抹掉查询串；`Secret` 的 `repr`/`str` 都是掩码，明文只有 `reveal()` | `test_policy_engine.py`、`test_records.py` |
 | SQL | 表名**与过滤参数名** | 两者都过标识符白名单（正则以 `\Z` 收尾）+ 值全部参数绑定；失败回滚 | `test_transports.py`（2 例）、`test_sqlite_pipeline.py` |
 | 本地文件 | 数据集 `locator` | `resolve()` 后必须仍在根目录内；`..` 与绝对路径都拒 | `test_csv_transport.py`、`test_file_pipeline.py` |

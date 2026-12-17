@@ -5,7 +5,7 @@
 #               a loopback HTTP server and the builders named by the
 #               witness registry.
 # @Creation Date: 2026-12-01
-# @Last Update: 2026-12-14
+# @Last Update: 2026-12-17
 ################################################################################
 
 ################################################################################
@@ -63,7 +63,9 @@ from datainfra.sources import CsvFileSource, RestJsonSource, RssSource, SqliteSo
 from datainfra.transport import (
     CallableTransport,
     FileTransport,
+    GraphqlTransport,
     HttpTransport,
+    HttpxTransport,
     MemoryTransport,
     SdkTransport,
 )
@@ -157,16 +159,21 @@ _SCRATCH: list[tempfile.TemporaryDirectory[str]] = []
 # 否则会被提前 GC，Python 3.13+ 会为「未关闭的数据库」发 ResourceWarning
 _OPEN_CONNECTIONS: list[sqlite3.Connection] = []
 
+# 见证创建的长生命周期传输（如 HttpxTransport）：退出前统一关闭连接池
+_OPEN_TRANSPORTS: list[Transport] = []
+
 
 def close_connections() -> None:
     """
-    Close every connection this module handed out.
+    Close every connection and transport handle this module handed out.
 
     Registered with :mod:`atexit`: a test run should not end with open handles,
     and holding the references keeps them out of the garbage collector's way
     while the tests are still using them.
     """
     # 关闭后清空，重复调用安全
+    while _OPEN_TRANSPORTS:
+        _OPEN_TRANSPORTS.pop().close()
     while _OPEN_CONNECTIONS:
         _OPEN_CONNECTIONS.pop().close()
 
@@ -204,6 +211,34 @@ def serve_routes(
     """
     # 查询串不参与路由，只有路径决定响应
     path = urlparse(environ.get("PATH_INFO", "")).path
+
+    # GraphQL POST 路由：校验标准 query/variables 结构后返回嵌套 JSON
+    if environ.get("REQUEST_METHOD") == "POST" and path == "/graphql":
+        length = int(environ.get("CONTENT_LENGTH") or 0)
+        raw = environ["wsgi.input"].read(length) if length else b"{}"
+        body_doc = json.loads(raw or b"{}")
+        if "query" not in body_doc:
+            error_body = json.dumps(
+                {"errors": [{"message": "missing query field"}]}
+            ).encode("utf-8")
+            start_response(
+                "200 OK",
+                [
+                    ("Content-Type", "application/json"),
+                    ("Content-Length", str(len(error_body))),
+                ],
+            )
+            return [error_body]
+        gql_payload = json.dumps({"data": {"issues": json.loads(ISSUES_JSON_PAGE_1)}})
+        encoded = gql_payload.encode("utf-8")
+        start_response(
+            "200 OK",
+            [
+                ("Content-Type", "application/json"),
+                ("Content-Length", str(len(encoded))),
+            ],
+        )
+        return [encoded]
 
     # 写请求走同一条路径：回执里报告收到了多少行，形状贴近真实接口
     if environ.get("REQUEST_METHOD") == "POST":
@@ -759,6 +794,83 @@ def _sdk_json_retry_witness() -> tuple[Source, str, dict[str, Any]]:
     return source, "fixture.issues", {}
 
 
+def _graphql_http_json_witness() -> tuple[Source, str, dict[str, Any]]:
+    """
+    Build the GraphQL-over-HTTP-plus-JSON witness.
+
+    :return: Source, dataset name and parameters.
+    """
+    # 真 POST 到本地 /graphql 路由，验证 GraphqlTransport 装饰 HttpTransport
+    server = get_server()
+    inner = HttpTransport(server.base_url, proxies={})
+    transport = GraphqlTransport(
+        inner,
+        query="query Issues { issues { number title state created_at } }",
+        endpoint="/graphql",
+    )
+    source = FakeSource(
+        transport=transport,
+        reader=JsonReader(records_path="$.data.issues"),
+        datasets=(issues_spec(),),
+    )
+    return source, "fixture.issues", {}
+
+
+def _graphql_memory_json_witness() -> tuple[Source, str, dict[str, Any]]:
+    """
+    Build the GraphQL-over-memory-plus-JSON-plus-auth witness.
+
+    :return: Source, dataset name and parameters.
+    """
+    # 离线内存传输搭配 GraphQL 装饰器与认证头，证明 POST 读不误触写分支
+    gql_body = json.dumps({"data": {"issues": json.loads(ISSUES_JSON_PAGE_1)}})
+    inner = MemoryTransport(pages=[TransportResponse(payload=gql_body)])
+    transport = GraphqlTransport(
+        inner,
+        query="query Issues { issues { number title state created_at } }",
+    )
+    source = FakeSource(
+        transport=transport,
+        reader=JsonReader(records_path="$.data.issues"),
+        datasets=(issues_spec(),),
+        policies=Policies(auth=AuthManager(Bearer(Secret("witness-token")))),
+    )
+    return source, "fixture.issues", {}
+
+
+def _httpx_json_witness() -> tuple[Source, str, dict[str, Any]]:
+    """
+    Build the real-httpx-plus-JSON witness.
+
+    :return: Source, dataset name and parameters.
+    """
+    # 真走 httpx 连接池，显式 trust_env=False 绕过本机系统代理
+    server = get_server()
+    transport = HttpxTransport(server.base_url, trust_env=False)
+    _OPEN_TRANSPORTS.append(transport)
+    source = RestJsonSource(
+        server.base_url, datasets=(issues_spec(),), transport=transport
+    )
+    return source, "fixture.issues", {}
+
+
+def _httpx_xml_auth_witness() -> tuple[Source, str, dict[str, Any]]:
+    """
+    Build the real-httpx-plus-XML-plus-auth witness.
+
+    :return: Source, dataset name and parameters.
+    """
+    # httpx 连接池 + XML 解码 + 认证头三轴组合
+    transport = HttpxTransport("", trust_env=False)
+    _OPEN_TRANSPORTS.append(transport)
+    source = RssSource(
+        f"{get_server().base_url}/feed.xml",
+        transport=transport,
+        policies=Policies(auth=AuthManager(Bearer(Secret("witness-token")))),
+    )
+    return source, "news.items", {}
+
+
 def _fast_retry() -> RetryPolicy:
     """
     Build a retry strategy that never really sleeps.
@@ -825,6 +937,10 @@ def witness_builders() -> dict[str, Callable[[], tuple[Source, str, dict[str, An
         "w_file_json": _file_json_witness,
         "w_sdk_records": _sdk_records_witness,
         "w_sdk_json_retry": _sdk_json_retry_witness,
+        "w_graphql_http_json": _graphql_http_json_witness,
+        "w_graphql_memory_json": _graphql_memory_json_witness,
+        "w_httpx_json": _httpx_json_witness,
+        "w_httpx_xml_auth": _httpx_xml_auth_witness,
     }
 
 

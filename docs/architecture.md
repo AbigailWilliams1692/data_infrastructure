@@ -1,6 +1,6 @@
 # 架构
 
-> 状态：已上线 PyPI（0.8.0 发布就绪）｜最后核对：2026-12-16｜对应提交：v0.8.0
+> 状态：已上线 PyPI（0.9.0 发布就绪）｜最后核对：2026-12-17｜对应提交：v0.9.0
 
 ## 1. 上下文
 
@@ -17,7 +17,7 @@
 flowchart TD
     CAT["catalogs/<br/>registry"]:::done
     SRC["sources/<br/>sqlite · rest_json · rss · csv_file"]:::done
-    TR["transport/<br/>memory · callable · http · sql · file · csv · sdk"]:::done
+    TR["transport/<br/>memory · callable · http · httpx · graphql · sql · file · csv · sdk"]:::done
     RD["reader/<br/>records · columns · json · xml · csv"]:::done
     EN["encoder/<br/>json_rows · table_rows"]:::done
     POL["policy/<br/>engine · schemes"]:::done
@@ -98,10 +98,12 @@ sequenceDiagram
 | 传输 | `transport/memory.py` | 脚本化响应、故障注入、请求与关闭计数 | 内部 | ✅ |
 | 传输 | `transport/callable.py` | 函数即传输，供调用方接入自有协议 | 内部 | ✅ |
 | 传输 | `transport/http.py` | `locator` 路径模板、Link/`OffsetPaging`/`TokenPaging` 分页、状态码+响应摘要 → 错误树 | 内部（分页类在子包） | ✅ |
+| 传输 | `transport/httpx.py` | 可选 `datainfra[httpx]` 连接池与 Cookie 保持，函数内延迟导入，与 `HttpTransport` 安全边界对齐 | 是（子包） | ✅ |
+| 传输 | `transport/graphql.py` | GraphQL POST 装饰器：query/variables 组装、HTTP 200 `errors` 拦截、正文游标提取 | 是（子包） | ✅ |
 | 传输 | `transport/sql.py` | 任意 DB-API 连接、`?`/`%s` 占位符、`order_by` 白名单、offset 分页 | 内部 | ✅ |
-| 解码 | `reader/records.py` | 行式映射 → 记录 | 内部 | ✅ |
+| 解码 | `reader/records.py` | 行式映射 → 记录（支持嵌套点路径 `field_map` 与可空缺键容忍） | 内部 | ✅ |
 | 解码 | `reader/columns.py` | 列式映射 → 记录 | 内部 | ✅ |
-| 解码 | `reader/json.py` | 点路径下钻 | 内部 | ✅ |
+| 解码 | `reader/json.py` | 点路径下钻、嵌套 `field_map` 与可空缺键容忍 | 内部 | ✅ |
 | 解码 | `reader/xml.py` | RSS / Atom，去命名空间 | 内部 | ✅ |
 | 解码 | `reader/mapping.py` | 四种解码器共用的字段映射 | 内部 | ✅ |
 | 解码 | `reader/csv.py` | CSV 文本，按声明类型转换（含 BOM 处理） | 内部 | ✅ |

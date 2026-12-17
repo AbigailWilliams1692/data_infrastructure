@@ -4,7 +4,7 @@
 # @Description: The source facade: resolves a dataset name, builds a
 #               plan, drives the loop and enforces the envelope.
 # @Creation Date: 2026-12-01
-# @Last Update: 2026-12-16
+# @Last Update: 2026-12-17
 ################################################################################
 
 ################################################################################
@@ -456,6 +456,7 @@ class Source:
         # 计划由源产出，循环由内核拥有：这是 ADR-0005 的核心边界
         plan = self.plan(query, spec)
         steps = plan.steps
+        static_index = 0
         step = steps[0]
         while True:
             clock = time.perf_counter()
@@ -482,23 +483,42 @@ class Source:
                 cursor=response.cursor,
             )
 
-            # 先走完静态步骤；走完后只有声明追游标才继续（ADR-0013）
             next_index = step.index + 1
-            if next_index < len(steps):
-                step = steps[next_index]
+            # 当前静态切片声明了追游标且响应带游标：保留本切片的 Step.params 续页，
+            # 直到当前切片的游标耗尽再进入下一个静态切片（支持时间窗 × 游标二维分页）
+            if plan.follow_cursor and response.cursor is not None:
+                if next_index >= plan.max_steps:
+                    message = (
+                        f"{spec.name!r} needs more than max_steps={plan.max_steps} "
+                        f"requests; narrow the query or raise max_steps on the source"
+                    )
+                    raise PageLimitError(
+                        message, source=self.spec.id, dataset=spec.name
+                    )
+                step = Step(
+                    index=next_index,
+                    cursor=response.cursor,
+                    params=steps[static_index].params,
+                )
                 continue
-            if not plan.follow_cursor or response.cursor is None:
+
+            static_index += 1
+            if static_index >= len(steps):
                 return
 
-            # 追游标必须有上限，否则远端游标环回会把调用方挂死。
-            # 报错而不截断：悄悄少给几页比直接失败更难排查。
-            if next_index >= plan.max_steps:
+            # 追游标模式下跨切片仍受 max_steps 总请求上限保护，防止总页数失控
+            if plan.follow_cursor and next_index >= plan.max_steps:
                 message = (
                     f"{spec.name!r} needs more than max_steps={plan.max_steps} "
                     f"requests; narrow the query or raise max_steps on the source"
                 )
                 raise PageLimitError(message, source=self.spec.id, dataset=spec.name)
-            step = Step(index=next_index, cursor=response.cursor)
+            next_static = steps[static_index]
+            step = Step(
+                index=next_index,
+                cursor=next_static.cursor,
+                params=next_static.params,
+            )
 
     def _execute(
         self, step: Step, query: Query, spec: DatasetSpec

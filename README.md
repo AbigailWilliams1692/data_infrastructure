@@ -18,6 +18,7 @@ text = batch.to_json()  # 或 to_jsonl()：一行一个对象
 ```bash
 pip install datainfra               # 核心，零第三方依赖
 pip install "datainfra[pandas]"     # 需要 DataFrame 时
+pip install "datainfra[httpx]"      # 需要连接池 / Cookie 保持 / HTTP/2 时
 ```
 
 Python 要求 `>=3.12`。
@@ -81,7 +82,7 @@ datainfra --module my_project.registry fetch \
 
 ```bash
 python -m venv .venv
-.venv/Scripts/python -m pip install -e ".[dev,pandas]"
+.venv/Scripts/python -m pip install -e ".[dev,pandas,httpx]"
 python -m pytest -q
 ```
 

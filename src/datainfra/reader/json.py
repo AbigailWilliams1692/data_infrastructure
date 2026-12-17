@@ -3,7 +3,7 @@
 # @File Path: src/datainfra/reader/json.py
 # @Description: Reader for JSON payloads, with dot-path record extraction.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-14
+# @Last Update: 2026-12-17
 ################################################################################
 
 ################################################################################
@@ -66,7 +66,10 @@ class JsonReader:
 
     :param schema: Produced schema; ``None`` falls back to the dataset spec.
     :param records_path: Dot path to the record array, ``$`` for the root.
-    :param field_map: Column name mapped to payload key; identity by default.
+    :param field_map: Column name mapped to payload key or dot path; identity
+        by default.
+    :param missing_nullable_as_none: When ``True``, absent keys for nullable
+        columns decode as ``None`` instead of raising :class:`DecodeError`.
     """
 
     ############################################################################
@@ -78,13 +81,17 @@ class JsonReader:
         *,
         records_path: str = ROOT_PATH,
         field_map: Mapping[str, str] | None = None,
+        missing_nullable_as_none: bool = False,
     ) -> None:
         """
         Store the produced schema, the extraction path and the key mapping.
 
         :param schema: Produced schema; ``None`` falls back to the dataset spec.
         :param records_path: Dot path to the record array, ``$`` for the root.
-        :param field_map: Column name mapped to payload key; identity by default.
+        :param field_map: Column name mapped to payload key or dot path;
+            identity by default.
+        :param missing_nullable_as_none: Whether absent keys for nullable
+            columns decode as ``None``.
         :raises SpecError: If ``records_path`` is malformed.
         """
         # 路径在构造期解析并校验，避免 "$foo" 或 "$.a..b" 潜伏到取数时才暴露
@@ -92,6 +99,7 @@ class JsonReader:
         self._records_path = records_path
         self._segments = _parse_records_path(records_path)
         self._field_map = dict(field_map or {})
+        self._missing_nullable_as_none = missing_nullable_as_none
 
     ############################################################################
     # Core Instance Methods
@@ -117,7 +125,13 @@ class JsonReader:
             )
 
         target = self._schema or spec.output
-        rows = records_from_mappings(target, node, self._field_map, spec)
+        rows = records_from_mappings(
+            target,
+            node,
+            self._field_map,
+            spec,
+            missing_nullable_as_none=self._missing_nullable_as_none,
+        )
         return DecodedPage(schema=target, rows=rows)
 
     ############################################################################

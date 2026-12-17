@@ -1,7 +1,7 @@
 # 面向 Agent 的使用指南
 
 > 读者：用 `datainfra` 搭建数据平台的 AI Agent。人类向的说明见根目录 `README.md`。
-> 版本：0.8.x｜最后核对：2026-12-16
+> 版本：0.9.x｜最后核对：2026-12-17
 >
 > 读法：§1 是全量 API 面（照抄即可，不要凭记忆猜签名）；§2 是决策表；§3 是可运行骨架；
 > §4 是会被踩的坑（先看这节，能省掉一半调试）；§5–§6 是建平台与领域建议。
@@ -76,7 +76,7 @@ WriteReceipt: dataset, mode, batches, rows_written, provenance, payload
 
 | 类 | 签名要点 | 覆盖场景 |
 |---|---|---|
-| `RestJsonSource` | `base_url`, `*, timeout, headers, datasets, records_path="$", field_map=None, transport, policies, max_steps=100, paging=None` | JSON over HTTP；`records_path` 支持点路径，`paging` 支持 `OffsetPaging` / `TokenPaging` 声明式翻页 |
+| `RestJsonSource` | `base_url`, `*, timeout, headers, datasets, records_path="$", field_map=None, transport, policies, max_steps=100, paging=None, missing_nullable_as_none=False` | JSON over HTTP；`records_path` 与 `field_map` 均支持点路径，`paging` 支持 `OffsetPaging` / `TokenPaging` 声明式翻页 |
 | `CsvFileSource` | `root`, `*, datasets, policies, transport` | 本地 CSV，读 + 追加（`WriteSpec(APPEND)`） |
 | `SqliteSource` | `connection`（自己开的 `sqlite3.Connection`）, `*, page_size=500, policies` | Chinook 样本源（`chinook.tracks`，仅 `append`/`insert_only`）；自定义表请写 `Source` 子类 + `SqlTransport` |
 | `RssSource` | `feed_url`, `*, item_tag="item", timeout, field_map, dataset_name="news.items", ...` | RSS / Atom |
@@ -121,10 +121,12 @@ Policies(retry=RetryPolicy(max_attempts=3, backoff=Backoff()), rate_limit=TokenB
 | 情况 | 做法 | 新增代码 |
 |---|---|---|
 | JSON + 标准分页（Link / 单页） | 写 `DatasetSpec`，直接用 `RestJsonSource` | 0 行 |
-| 字段名是 `t`/`c` 这类缩写 | `field_map={"ts": "t", "close": "c"}` | 0 行 |
+| 字段名是 `t`/`c` 或嵌套在对象里（如 `homeTeam.id`） | `field_map={"ts": "t", "home_id": "homeTeam.id"}`（可空字段可能缺键时加 `missing_nullable_as_none=True`） | 0 行 |
 | 行藏在 `{"data": {"items": []}}` | `records_path="$.data.items"` | 0 行 |
 | **offset / skip 分页** | 传 `paging=OffsetPaging(offset_param="offset", limit_param="length", page_size=500, records_path="$.response.data")`（§3.3） | 0 行 |
 | 下一页 token 在**响应正文**里 | 传 `paging=TokenPaging(token_param="cursor", token_path="$.next_cursor")`（§3.4） | 0 行 |
+| **GraphQL POST API**（含时间窗 × 窗内游标二维分页） | 用 `GraphqlTransport(inner, queries=..., variables_builder=..., cursor_extractor=...)` 包装 `HttpTransport`/`HttpxTransport`（§3.5） | ~25 行 |
+| **需要连接池 / Cookie 保持 / HTTP/2** | 安装 `datainfra[httpx]`，将 `HttpTransport` 换为 `HttpxTransport` | 1 行 |
 | 请求要签名（HMAC） | 写 `signer` 传给 `HttpTransport(signer=...)` | ~20 行 |
 | 非 HTTP（DB / 文件 / S3） | `SqliteSource`、`CsvFileSource`，或自己实现 `Transport` | 视情况 |
 | 新协议（gRPC / WebSocket / SDK） | 实现 `Transport` 端口（`send` / `close` / `capabilities`） | ~60 行 |
@@ -221,9 +223,41 @@ source = RestJsonSource(
 )
 ```
 
-如需处理更复杂的非 JSON 或 POST 翻页协议，仍可包一层自定义 `Transport`（完整示例见 `examples/07_vendor_source/`）。
+如需处理非 JSON 协议，仍可包一层自定义 `Transport`（完整示例见 `examples/07_vendor_source/`）。
 
-### 3.5 写入（SQLite 为例）
+### 3.5 GraphQL + 二维分页（时间窗 × 窗内游标，`0.9.0`）
+
+```python
+from datainfra import Cursor, Plan, Source, Step
+from datainfra.reader import JsonReader
+from datainfra.transport import GraphqlTransport, HttpxTransport
+
+# HttpxTransport（需 pip install "datainfra[httpx]"）提供 Keep-Alive 连接池与 Cookie 保持；
+# 若无需连接池，可直接换成零依赖的 HttpTransport
+inner = HttpxTransport("https://api.example.com/graphql/base/")
+transport = GraphqlTransport(
+    inner,
+    queries={"matchList": MATCH_LIST_GQL},
+    operation_names={"matchList": "matchList"},
+    variables_builder=lambda req: {
+        "startDate": req.params["start_date"],
+        "endDate": req.params["end_date"],
+        "startIndex": req.cursor.offset if req.cursor and req.cursor.offset else 1,
+        "endIndex": (req.cursor.offset if req.cursor and req.cursor.offset else 1) + 19,
+    },
+    cursor_extractor=lambda doc, req: ...,  # 耗尽返回 None，否则返回 Cursor(offset=next_idx)
+    owns_inner=True,
+)
+# plan() 返回多个带 Step.params 的时间窗 + follow_cursor=True：
+# 内核会先追完每个时间窗内的全部游标（全程保留该窗的 Step.params），再切到下一个时间窗
+reader = JsonReader(
+    records_path="$.data.matches",
+    field_map={"match_id": "id", "home_id": "homeTeam.id"},
+    missing_nullable_as_none=True,
+)
+```
+
+### 3.6 写入（SQLite 为例）
 
 ```python
 import sqlite3
@@ -245,7 +279,7 @@ print(receipt.rows_written, receipt.batches, receipt.mode)
 - `WriteMode.REPLACE` 要求单批原子替换：传入行数超过 `max_batch_rows` 会直接抛 `SpecError`（避免后批覆盖前批）；
 - 写入值是**按声明列顺序**取的，多一列少一列都会被拒（`ParamError`）。
 
-### 3.6 注册表 + CLI / MCP
+### 3.7 注册表 + CLI / MCP
 
 ```python
 # my_platform/registry.py —— 唯一被 CLI 与 Agent 发现的入口

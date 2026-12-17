@@ -31,6 +31,7 @@ dependencies = []
 
 [project.optional-dependencies]
 # 按功能分组，不要把所有东西塞进一个 dev 组；adapter 的 extras 随实现落地再加
+httpx = ["httpx>=0.27"]
 pandas = ["pandas>=2.2"]
 dev = [
     "pytest>=8.0",

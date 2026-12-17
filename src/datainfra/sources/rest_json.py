@@ -4,7 +4,7 @@
 # @Description: Generic REST/JSON source: path templates, link based
 #               pagination and JSON path extraction.
 # @Creation Date: 2026-12-02
-# @Last Update: 2026-12-16
+# @Last Update: 2026-12-17
 ################################################################################
 
 ################################################################################
@@ -85,6 +85,8 @@ class RestJsonSource(Source):
     :param max_steps: Ceiling on requests when following the cursor.
     :param paging: Optional declarative HTTP paging (:class:`OffsetPaging` or
         :class:`TokenPaging`); ``None`` uses ``Link`` headers.
+    :param missing_nullable_as_none: When ``True``, absent keys for nullable
+        columns decode as ``None`` instead of raising :class:`DecodeError`.
     """
 
     ############################################################################
@@ -109,6 +111,7 @@ class RestJsonSource(Source):
         policies: Policies | None = None,
         max_steps: int = DEFAULT_MAX_STEPS,
         paging: HttpPaging | None = None,
+        missing_nullable_as_none: bool = False,
     ) -> None:
         """
         Wire the HTTP transport and the JSON reader.
@@ -119,13 +122,15 @@ class RestJsonSource(Source):
         :param headers: Headers merged into every request.
         :param datasets: Declarations to serve, defaults to the GitHub sample.
         :param records_path: Dot path to the record array inside the JSON document.
-        :param field_map: Declaration column mapped to payload key.
+        :param field_map: Declaration column mapped to payload key or dot path.
         :param transport: Transport to inject instead of building an HTTP one;
             used by tests and by callers wrapping their own client.
         :param policies: Retry, quota and credential ports.
         :param max_steps: Ceiling on requests when following the cursor; raise
             it when a single query legitimately spans more pages.
         :param paging: Optional declarative offset or token paging config.
+        :param missing_nullable_as_none: Whether absent keys for nullable
+            columns decode as ``None``.
         """
         # 解码器不绑定 schema：一个源可以声明多个形状不同的数据集。
         # 注入传输时不拥所有权，所有权留在构造方手里；缺省超时取自 SourceSpec。
@@ -142,7 +147,11 @@ class RestJsonSource(Source):
                     paging=paging,
                 )
             ),
-            reader=JsonReader(records_path=records_path, field_map=field_map),
+            reader=JsonReader(
+                records_path=records_path,
+                field_map=field_map,
+                missing_nullable_as_none=missing_nullable_as_none,
+            ),
             owns_transport=not injected,
             datasets=datasets,
             policies=policies,

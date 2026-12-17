@@ -3,7 +3,7 @@
 # @File Path: src/datainfra/reader/records.py
 # @Description: Reader turning a sequence of mappings into records.
 # @Creation Date: 2026-12-01
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-17
 ################################################################################
 
 ################################################################################
@@ -34,7 +34,10 @@ class RecordsReader:
 
     :param schema: Schema this reader produces, compared against the dataset
         declaration by the kernel.
-    :param field_map: Column name mapped to payload key; identity by default.
+    :param field_map: Column name mapped to payload key or dot path; identity
+        by default.
+    :param missing_nullable_as_none: When ``True``, absent keys for nullable
+        columns decode as ``None`` instead of raising :class:`DecodeError`.
     """
 
     ############################################################################
@@ -45,16 +48,21 @@ class RecordsReader:
         schema: Schema | None = None,
         *,
         field_map: Mapping[str, str] | None = None,
+        missing_nullable_as_none: bool = False,
     ) -> None:
         """
         Store the produced schema and the key mapping.
 
         :param schema: Produced schema; ``None`` falls back to the dataset spec.
-        :param field_map: Column name mapped to payload key; identity by default.
+        :param field_map: Column name mapped to payload key or dot path;
+            identity by default.
+        :param missing_nullable_as_none: Whether absent keys for nullable
+            columns decode as ``None``.
         """
         # 映射表缺省为空，表示列名与键名一致
         self._schema = schema
         self._field_map = dict(field_map or {})
+        self._missing_nullable_as_none = missing_nullable_as_none
 
     ############################################################################
     # Core Instance Methods
@@ -72,7 +80,13 @@ class RecordsReader:
         # 载荷形状不符属于解码失败，而不是空结果，必须区分开
         items = self._as_sequence(response.payload, spec)
         target = self._schema or spec.output
-        rows = records_from_mappings(target, items, self._field_map, spec)
+        rows = records_from_mappings(
+            target,
+            items,
+            self._field_map,
+            spec,
+            missing_nullable_as_none=self._missing_nullable_as_none,
+        )
         return DecodedPage(schema=target, rows=rows)
 
     ############################################################################

@@ -5,6 +5,39 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-17
+
+面向 GraphQL、二维切片分页与长连接采集场景的能力升级：支持静态时间窗 × 窗内游标二维分页、
+标准库 `GraphqlTransport` 装饰器、嵌套 JSON 点路径 `field_map` 与可空缺键容忍，以及可选
+`datainfra[httpx]` 连接池传输。
+
+### Added
+
+- **二维分页（静态切片 × 窗内游标）**：`Source._iter_batches()` 在 `Plan` 同时包含多个带
+  `Step.params` 的静态步骤与 `follow_cursor=True` 时，逐个切片追完游标（全程保留当前切片的
+  `Step.params`）再进入下一个切片，并统一受 `max_steps` 总请求上限保护。
+- **`GraphqlTransport`（标准库零依赖）**：新增 `datainfra.transport.GraphqlTransport` 装饰器，
+  可包装任意底层 `Transport`（`HttpTransport` / `HttpxTransport` / `MemoryTransport`），自动组装
+  `{"query", "variables", "operationName"}` JSON POST 请求体，按 `locator` / `dataset` 路由查询
+  模板，支持 `variables_builder` 与 `cursor_extractor` 钩子，并在 HTTP 200 响应携带非空
+  `"errors"` 数组时直接抛出非可重试 `TransportError`（不再静默流向 `DecodeError`）。
+- **嵌套点路径 `field_map` 与可空缺键容忍**：`reader/mapping.py`（共享于 `JsonReader` /
+  `RecordsReader` / `RestJsonSource`）支持在 `field_map` 中使用点路径（如
+  `{"home_id": "homeTeam.id"}`，精确平铺键名优先；中间层为 `None` 时自动解为 `None`）；新增
+  显式可选参数 `missing_nullable_as_none: bool = False`（默认仍严格报错，开启后仅对
+  `Field.nullable=True` 的缺键补 `None`，非空列缺键仍抛 `DecodeError`）。
+- **可选 `datainfra[httpx]` extra（`HttpxTransport`）**：在 `pyproject.toml` 新增可选依赖组
+  `httpx = ["httpx>=0.27"]` 与 `datainfra.transport.HttpxTransport`（函数内延迟导入，核心保持
+  零第三方依赖），提供 Keep-Alive 连接池、跨页 Cookie 保持、可选 HTTP/2 与可注入外部
+  `httpx.Client`；完整复用 `HttpTransport` 的路径模板、`OffsetPaging`/`TokenPaging`/`Link`
+  分页、HMAC 签名、明文凭据拦截与同源/禁降级重定向边界。
+
+### Changed
+
+- `MemoryTransport.send()` 改为按 `bool(request.mode)` 识别写请求（不再以 `request.body is not None`
+  判定），使 GraphQL 等 POST 读传输可直接使用 `MemoryTransport` 做离线测试；同时暴露只读
+  `MemoryTransport.requests` 属性便于断言已发送的请求体。
+
 ## [0.8.0] - 2026-12-16
 
 0.7.1 全量复审的第二批演进版本：HTTP 声明式 offset / token 分页、读写非空校验、SQL 多方言与

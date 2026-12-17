@@ -13,7 +13,9 @@
     "transport:callable",
     "transport:csv",
     "transport:file",
+    "transport:graphql",
     "transport:http",
+    "transport:httpx",
     "transport:memory",
     "transport:sdk",
     "transport:sql"
@@ -198,6 +200,36 @@
         "transport": "transport:sdk",
         "reader": "reader:json",
         "policy": "policy:retry"
+      }
+    },
+    {
+      "name": "w_graphql_http_json",
+      "parts": {
+        "transport": "transport:graphql",
+        "reader": "reader:json"
+      }
+    },
+    {
+      "name": "w_graphql_memory_json",
+      "parts": {
+        "transport": "transport:graphql",
+        "reader": "reader:json",
+        "policy": "policy:auth"
+      }
+    },
+    {
+      "name": "w_httpx_json",
+      "parts": {
+        "transport": "transport:httpx",
+        "reader": "reader:json"
+      }
+    },
+    {
+      "name": "w_httpx_xml_auth",
+      "parts": {
+        "transport": "transport:httpx",
+        "reader": "reader:xml",
+        "policy": "policy:auth"
       }
     }
   ]

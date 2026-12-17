@@ -4,7 +4,7 @@
 # @Description: In-memory transport for tests: serves scripted
 #               responses, injects faults and counts calls.
 # @Creation Date: 2026-12-01
-# @Last Update: 2026-12-01
+# @Last Update: 2026-12-17
 ################################################################################
 
 ################################################################################
@@ -62,6 +62,7 @@ class MemoryTransport:
         self._faults = dict(faults or {})
         self._requests = 0
         self._close_calls = 0
+        self._received: list[TransportRequest] = []
         self._writes: list[TransportRequest] = []
 
     ############################################################################
@@ -78,10 +79,12 @@ class MemoryTransport:
         """
         # 计数必须在任何分支之前：失败的重试也会消耗一次物理请求
         self._requests += 1
+        self._received.append(request)
         fault = self._faults.get(request.step)
         if fault is not None:
             raise fault
-        if request.body is not None:
+        # 仅按写模式区分写请求：GraphQL 等 POST 读请求也携带 body 但 mode 为空
+        if request.mode:
             return self._accept(request)
         if request.step >= len(self._pages):
             raise TransportError(
@@ -111,14 +114,34 @@ class MemoryTransport:
         return self._requests
 
     @property
+    def requests(self) -> tuple[TransportRequest, ...]:
+        """
+        Return every request received, in order, including failed attempts.
+
+        :return: Recorded requests.
+        """
+        # 装饰器传输（如 GraphQL）的离线单测需要检查实际发出的请求体与参数
+        return tuple(self._received)
+
+    @property
     def writes(self) -> tuple[TransportRequest, ...]:
         """
         Return the write requests received, in order.
 
-        :return: Requests whose body was set.
+        :return: Requests whose write mode was set.
         """
         # 写路径的断言靠它：发了几个批次、每批带了哪些行
         return tuple(self._writes)
+
+    @property
+    def close_count(self) -> int:
+        """
+        Return the number of close calls received.
+
+        :return: Close call count.
+        """
+        # 用于断言注入的传输不归 Source 关闭
+        return self._close_calls
 
     ############################################################################
     # Helper Methods
@@ -138,13 +161,3 @@ class MemoryTransport:
         else:
             rows = body if isinstance(body, list) else []
         return TransportResponse(payload={"accepted": len(rows)})
-
-    @property
-    def close_count(self) -> int:
-        """
-        Return the number of close calls received.
-
-        :return: Close call count.
-        """
-        # 用于断言注入的传输不归 Source 关闭
-        return self._close_calls

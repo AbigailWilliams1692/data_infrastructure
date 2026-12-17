@@ -5,7 +5,7 @@
 #               mechanisms.json must actually run, so the registry can
 #               never drift away from the code.
 # @Creation Date: 2026-12-01
-# @Last Update: 2026-12-02
+# @Last Update: 2026-12-17
 ################################################################################
 
 ################################################################################
@@ -75,22 +75,25 @@ def test_witness_runs_end_to_end(name: str) -> None:
     :param name: Witness name from the registry.
     """
     # 见证的价值在于真的跑一遍：换轴组合能跑通才算正交
+    if name.startswith("w_httpx_"):
+        pytest.importorskip("httpx")
     builders = witness_builders()
     source, dataset, params = builders[name]()
 
-    batch = source.fetch(dataset, **params)
+    with source:
+        batch = source.fetch(dataset, **params)
 
-    declared = source.catalog().get(dataset).output
-    assert batch.row_count >= 1
-    assert batch.provenance.physical_requests >= 1
-    assert batch.schema.signatures == declared.signatures
+        declared = source.catalog().get(dataset).output
+        assert batch.row_count >= 1
+        assert batch.provenance.physical_requests >= 1
+        assert batch.schema.signatures == declared.signatures
 
-    write_spec = source.catalog().get(dataset).write
-    if write_spec is not None:
-        # 可写数据集顺便把读到的行写回去，编码器与写路径因此也在见证之内
-        receipt = source.write(dataset, list(batch.rows), **params)
-        assert receipt.rows_written == batch.row_count
-        assert receipt.mode is write_spec.mode
+        write_spec = source.catalog().get(dataset).write
+        if write_spec is not None:
+            # 可写数据集顺便把读到的行写回去，编码器与写路径因此也在见证之内
+            receipt = source.write(dataset, list(batch.rows), **params)
+            assert receipt.rows_written == batch.row_count
+            assert receipt.mode is write_spec.mode
 
 
 def test_every_witness_has_a_builder() -> None:

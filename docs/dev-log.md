@@ -1,8 +1,23 @@
 # 开发记录
 
-> 状态：生效｜最后核对：2026-12-16｜对应提交：v0.8.0
+> 状态：生效｜最后核对：2026-12-17｜对应提交：v0.9.0
 
 > 一条记录 = 一次合并的变更。倒序排列，最新在最上。六项必填：变更、为什么、影响面、验证、文档、遗留。
+
+## 2026-12-17 · release: 0.9.0（二维分页、GraphQL 装饰器、嵌套映射与可选 httpx extra）
+
+- **变更**：
+  - `kernel/source.py`：`Source._iter_batches()` 支持多静态切片 `Plan` 与 `follow_cursor=True` 组合——每个静态切片追完自身游标（全程保留当前切片的 `Step.params`）后再切入下一静态切片，总请求数统一受 `max_steps` 保护（变动在 `slot` 阈值内）。
+  - `transport/memory.py`：改为按 `bool(request.mode)` 识别写请求，允许 GraphQL 等带 POST 载荷的读传输直接离线测试，并新增只读 `MemoryTransport.requests` 属性。
+  - `transport/graphql.py`：新增标准库零依赖的 `GraphqlTransport` 装饰器，按 `locator`/`dataset` 路由查询模板，组装 `{"query", "variables", "operationName"}`，支持 `variables_builder` 与 `cursor_extractor`，并在 HTTP 200 响应含非空 `"errors"` 数组时抛非可重试 `TransportError`。
+  - `reader/mapping.py`、`reader/json.py`、`reader/records.py`、`sources/rest_json.py`：`field_map` 支持嵌套点路径（精确平铺键名优先、中间 `None` 解为 `None`、非映射中间节点报 `DecodeError`），新增可选参数 `missing_nullable_as_none: bool = False`。
+  - `transport/httpx.py` & `pyproject.toml`：新增可选 `datainfra[httpx]` extra（`httpx>=0.27`）与 `HttpxTransport`（函数内延迟导入，满足核心零第三方依赖），提供连接池、跨页 Cookie 保持、可选 HTTP/2 与外部 `httpx.Client` 注入，完整复用 `HttpTransport` 的准备、分页、签名与同源/禁降级安全边界。
+  - 见证与测试：`mechanisms.json` 与 `tests/contract/support.py` 新增 `transport:graphql` 与 `transport:httpx` 及其 4 个见证（19 机制 28 见证）；新增 `tests/unit/test_v090_features.py` 覆盖二维分页、GraphQL、嵌套映射与 httpx 全部边界。
+- **为什么**：在承接 Henry Hub 天然气期货投研平台与 HKJC 赛马/足彩平台迁移前的架构评估中，确认这两类真实数据源需要「时间窗 × 窗内游标二维分页」「GraphQL POST 协议与 HTTP 200 错误拦截」「嵌套对象抽取与可选字段容忍」以及「高频/长连接与 Cookie 保持」。一次补齐四项通用机制，避免下游平台自写样板绕开管道。
+- **影响面**：全部为向后兼容增量能力；核心运行时依赖 `dependencies = []` 保持为空，`httpx` 仅在显式安装 `datainfra[httpx]` 且首次调用 `HttpxTransport.send()` 时延迟导入。
+- **验证**：六道门全绿——`check_imports` 62 模块 0 违规（`change tier: slot`）；`check_composition` 19 机制 28 见证 0 违规；`check_style` 0 ERROR / 0 WARN；`ruff format --check` & `ruff check` 全过；`mypy --strict` 75 文件 0 错；`pytest -q --cov` **340 passed / 90.69%**；`python -m build` + `twine check` + wheel `py.typed` 检查通过。
+- **文档**：更新 `CHANGELOG.md`（`0.9.0`）、`README.md`、`docs/README.md`、`docs/architecture.md`、`docs/tech-debt.md`、`docs/notes/for-agents.md`、`docs/notes/security.md` 与本文件。
+- **遗留**：`SqlTransport` 方言化 `upsert`（`#29`）、Parquet/Excel extras（`#30`）、写路径单元格值类型校验（`#33`）继续按需排期。
 
 ## 2026-12-16 · release: 0.8.0（复审第二批 + HTTP 声明式分页）
 
